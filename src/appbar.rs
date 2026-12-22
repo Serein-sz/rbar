@@ -11,10 +11,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, MA_NOACTIVATE, MINMAXINFO,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
-    WINDOWPOS, WM_ACTIVATE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO,
-    WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPos, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{Error, Result};
 
@@ -58,16 +58,45 @@ pub fn attach(hwnd: HWND) -> Result<AppBar> {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let popup = (style & !(WS_CAPTION.0 | WS_THICKFRAME.0)) | WS_POPUP.0;
         SetWindowLongPtrW(hwnd, GWL_STYLE, popup as isize);
-        // 作为工具窗口，不出现在任务栏和 Alt+Tab 中。
-        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let tool = (ex_style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, tool);
     }
+    mark_tool_window(hwnd);
     if let Err(err) = position(hwnd) {
         detach(hwnd);
         return Err(err);
     }
     Ok(AppBar(hwnd))
+}
+
+/// 作为工具窗口，不出现在任务栏和 Alt+Tab 中。
+pub fn mark_tool_window(hwnd: HWND) {
+    mark_ex_style(hwnd, false);
+}
+
+/// 工具窗口，且点击时不激活、不抢走当前应用的焦点。
+pub fn mark_popup_window(hwnd: HWND) {
+    mark_ex_style(hwnd, true);
+}
+
+fn mark_ex_style(hwnd: HWND, no_activate: bool) {
+    unsafe {
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let mut style = (ex_style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
+        if no_activate {
+            style |= WS_EX_NOACTIVATE.0 as isize;
+        }
+        if style != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
 }
 
 fn detach(hwnd: HWND) {

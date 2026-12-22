@@ -1,14 +1,18 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod appbar;
+mod clock_popup;
 mod desktop;
 mod glaze;
+mod holidays;
 mod ime;
 mod metrics;
 mod view;
 
+use std::time::Duration;
+
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use cpui::{App, AppControl, Appearance, Bitmap, FontSpec, Options, Ui, Window};
+use cpui::{App, AppControl, Appearance, Bitmap, Date, FontSpec, Locale, Options, Ui, Window};
 use cpui_desktop::{Tray, TrayEvent, TrayItem, TrayMenu};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{
@@ -18,6 +22,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, IsWindowVisible,
 
 const TRAY_ID: &str = "com.rbar.Rbar";
 
+fn clock_popup_window() -> Window {
+    Window::named("clock-popup")
+}
+
 #[derive(Default)]
 struct Rbar {
     glaze: Option<glaze::Glaze>,
@@ -26,10 +34,51 @@ struct Rbar {
     input: Option<ime::Monitor>,
     tray: Option<Tray>,
     tray_tried: bool,
+    holidays: Option<holidays::Holidays>,
+    bar_width: f32,
+    clock_hovered: bool,
+    clock_popup_created: bool,
+    clock_popup_visible: bool,
+    clock_popup_hovered: bool,
+    clock_popup_pointer: bool,
+    clock_popup_hwnd: Option<isize>,
+    calendar_month: Option<Date>,
 }
 
 impl App for Rbar {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if ui.window() != Window::MAIN {
+            if let Ok(handle) = ui.window_handle()
+                && let RawWindowHandle::Win32(win32) = handle.as_raw()
+            {
+                self.clock_popup_hwnd = Some(win32.hwnd.get());
+            }
+            let holidays = self
+                .holidays
+                .as_ref()
+                .map(holidays::Holidays::snapshot)
+                .unwrap_or_default();
+            let hovered = self.clock_popup_visible
+                && clock_popup::render(ui, &holidays, &mut self.calendar_month);
+            let pointer = self.clock_popup_hwnd.is_some_and(clock_popup::pointer_over);
+            let mut wake = false;
+            if self.clock_popup_hovered != hovered {
+                self.clock_popup_hovered = hovered;
+                wake = true;
+            }
+            if self.clock_popup_pointer != pointer {
+                self.clock_popup_pointer = pointer;
+                wake = true;
+            }
+            if self.clock_popup_visible && !hovered && pointer {
+                // 指针在弹窗透明边距或顶部过渡带时，移出窗口不会有事件通知，主动轮询。
+                ui.request_repaint_after(Duration::from_millis(40));
+            }
+            if wake {
+                ui.waker().wake();
+            }
+            return;
+        }
         if self.bar.is_none()
             && let Ok(handle) = ui.window_handle()
             && let RawWindowHandle::Win32(win32) = handle.as_raw()
@@ -51,8 +100,14 @@ impl App for Rbar {
         let input = self
             .input
             .get_or_insert_with(|| ime::Monitor::start(ui.waker()));
-        if let Some(name) = view::render(ui, glaze.desktop(), &mut self.metrics, input.current()) {
+        let (selection, clock_hovered) =
+            view::render(ui, glaze.desktop(), &mut self.metrics, input.current());
+        if let Some(name) = selection {
             glaze.focus(name);
+        }
+        if self.clock_hovered != clock_hovered {
+            self.clock_hovered = clock_hovered;
+            ui.waker().wake();
         }
     }
 
@@ -70,11 +125,41 @@ impl App for Rbar {
             }
         }
         let events: Vec<_> = self.tray.iter().flat_map(Tray::events).collect();
+        let mut quit = false;
         for event in events {
             if let TrayEvent::Menu(id) = event
                 && id == "quit"
             {
                 app.quit();
+                quit = true;
+            }
+        }
+        if quit {
+            return;
+        }
+        self.holidays
+            .get_or_insert_with(|| holidays::Holidays::start(app.waker()));
+        if !self.clock_popup_created {
+            self.clock_popup_created = true;
+            let x = ((self.bar_width - clock_popup::WINDOW_SIZE.0) / 2.).round();
+            app.open_window(
+                clock_popup_window(),
+                clock_popup::options(x, appbar::HEIGHT_DIP as f32),
+            );
+        }
+        let pointer_in_popup = self.clock_popup_visible
+            && self.clock_popup_hwnd.is_some_and(clock_popup::pointer_over);
+        let keep_open = self.clock_hovered || self.clock_popup_hovered || pointer_in_popup;
+        if self.clock_popup_visible != keep_open {
+            self.clock_popup_visible = keep_open;
+            if keep_open {
+                self.calendar_month = None;
+                app.show_window(clock_popup_window());
+            } else {
+                self.clock_popup_hovered = false;
+                self.clock_popup_pointer = false;
+                self.calendar_month = None;
+                app.hide_window(clock_popup_window());
             }
         }
     }
@@ -162,6 +247,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let width = unsafe { GetSystemMetrics(SM_CXSCREEN) as f32 * 96.0 / GetDpiForSystem() as f32 };
     let options = Options::new("rbar")
         .appearance(Appearance::Dark)
+        .theme(clock_popup::theme())
+        .locale(Locale::zh_cn())
         .mono_font(FontSpec::Name("Cascadia Mono".into()))
         .focused(false)
         .skip_taskbar(true)
@@ -170,7 +257,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .decorations(false)
         .resizable(false)
         .always_on_top(true);
-    cpui::run(options, Rbar::default())?;
+    cpui::run(
+        options,
+        Rbar {
+            bar_width: width,
+            ..Rbar::default()
+        },
+    )?;
     Ok(())
 }
 

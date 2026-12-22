@@ -18,13 +18,14 @@ pub fn render(
     desktop: Option<&Desktop>,
     metrics: &mut Metrics,
     input: Mode,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let width = ui.window_size().0;
     let show_date = width >= 640.;
     let clock_width = if show_date { 220. } else { 88. };
     // 左右两侧等宽，标题和工作区数量变化时，时钟仍在屏幕正中。
     let side = ((width - clock_width) / 2. - 12.).max(0.);
     let mut selection = None;
+    let mut clock_hovered = false;
     ui.column().fill().gap(0).bg(BLACK).children(|ui| {
         ui.row().fill().px(12).gap(0).items_center().children(|ui| {
             ui.row()
@@ -42,7 +43,7 @@ pub fn render(
                 .w(clock_width)
                 .gap(0)
                 .center()
-                .children(|ui| clock(ui, show_date));
+                .children(|ui| clock_hovered = clock(ui, show_date));
             ui.row()
                 .w(side)
                 .gap(0)
@@ -58,7 +59,7 @@ pub fn render(
         });
         ui.row().w_fill().h(1).bg(LINE);
     });
-    selection
+    (selection, clock_hovered)
 }
 
 fn input_badge(ui: &mut Ui<'_>, input: Mode) {
@@ -76,27 +77,40 @@ fn input_badge(ui: &mut Ui<'_>, input: Mode) {
     });
 }
 
-fn clock(ui: &mut Ui<'_>, show_date: bool) {
+fn clock(ui: &mut Ui<'_>, show_date: bool) -> bool {
     let now = unsafe { GetLocalTime() };
     ui.request_repaint_after(Duration::from_millis(1000 - u64::from(now.wMilliseconds)));
-    if show_date {
-        let day = ["日", "一", "二", "三", "四", "五", "六"][now.wDayOfWeek as usize];
-        ui.canvas(22, 16).pointer_events_none().paint(|p| {
-            p.icon(IconName::Calendar, Rect::new(0., 1., 14., 14.), SUBTLE);
+    let (_, response) = ui
+        .row()
+        .h(26)
+        .px(10)
+        .gap(0)
+        .items_center()
+        .rounded(5)
+        .hover(|style| style.bg(Color::hex(0x1a1a1a)))
+        .children_with_response(|ui| {
+            if show_date {
+                let day = ["日", "一", "二", "三", "四", "五", "六"][now.wDayOfWeek as usize];
+                ui.canvas(22, 16).pointer_events_none().paint(|p| {
+                    p.icon(IconName::Calendar, Rect::new(0., 1., 14., 14.), SUBTLE);
+                });
+                ui.text(format_args!("{}月{}日  周{day}", now.wMonth, now.wDay))
+                    .text_size(12)
+                    .line_height(18)
+                    .text_color(Color::hex(0xcccccc));
+                ui.row().w(14);
+            }
+            ui.text(format_args!(
+                "{:02}:{:02}:{:02}",
+                now.wHour, now.wMinute, now.wSecond
+            ))
+            .mono()
+            .text_size(13)
+            .line_height(18)
+            .tabular_nums(true)
+            .text_color(WHITE);
         });
-        ui.text(format_args!("{}月{}日  周{day}", now.wMonth, now.wDay))
-            .text_size(12)
-            .text_color(Color::hex(0xcccccc));
-        ui.row().w(14);
-    }
-    ui.text(format_args!(
-        "{:02}:{:02}:{:02}",
-        now.wHour, now.wMinute, now.wSecond
-    ))
-    .mono()
-    .text_size(13)
-    .tabular_nums(true)
-    .text_color(WHITE);
+    response.hovered()
 }
 
 fn workspaces(ui: &mut Ui<'_>, desk: &Desktop, available: f32) -> Option<String> {
@@ -226,7 +240,8 @@ mod tests {
 
     impl App for TestBar {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            if let Some(name) = render(ui, Some(&self.desktop), &mut self.metrics, Mode::Chinese) {
+            let (selection, _) = render(ui, Some(&self.desktop), &mut self.metrics, Mode::Chinese);
+            if let Some(name) = selection {
                 self.clicks.push(name);
             }
         }
