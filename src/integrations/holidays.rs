@@ -159,19 +159,31 @@ fn parse_year(text: &str) -> Result<Days, String> {
 }
 
 fn fetch_year(year: i32) -> Result<(Days, String), String> {
+    let config = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
+        .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
+        .http_status_as_error(false)
+        .build();
+    let agent: ureq::Agent = config.into();
     let mut error = String::from("no holiday source succeeded");
     for source in SOURCES {
         let url = source.replace("{year}", &year.to_string());
-        let text = match minreq::get(url).with_timeout(TIMEOUT_SECS).send() {
-            Ok(response) if response.status_code == 200 => match response.as_str() {
-                Ok(text) => text.to_owned(),
-                Err(err) => {
-                    error = err.to_string();
-                    continue;
+        let text = match agent.get(&url).call() {
+            Ok(mut response) if response.status().as_u16() == 200 => {
+                match response.body_mut().read_to_string() {
+                    Ok(text) => text,
+                    Err(err) => {
+                        error = err.to_string();
+                        continue;
+                    }
                 }
-            },
+            }
             Ok(response) => {
-                error = format!("HTTP {}", response.status_code);
+                error = format!("HTTP {}", response.status().as_u16());
                 continue;
             }
             Err(err) => {

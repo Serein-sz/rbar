@@ -7,7 +7,9 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 - 点击左侧编号切换工作区。白色高亮表示主屏当前工作区，圆点表示已有窗口。悬停可查看工作区别名与窗口数量。
 - 工作区右侧显示平铺方向和当前窗口标题。使用 GlazeWM 快捷键时，顶部栏同步更新。
 - 顶部栏中央显示本地日期和时间，鼠标悬停时在下方弹出月历和指针式时钟。鼠标移入弹窗时保持显示，可点击左右箭头查看其他月份（点击不抢走当前应用焦点）；移到顶部栏时钟和弹窗之外时关闭。月历根据 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 标记节假日「休」与调休上班「班」。右侧显示 CPU 和物理内存使用率及最近 30 秒的趋势图。GlazeWM 离线时，rbar 会定期尝试重新连接。
-- 节假日数据按年缓存在 `%LOCALAPPDATA%\rbar\holiday-cn\`，24 小时内不重复下载；过期或缺失的年份在后台刷新，离线时继续使用已有缓存。
+- 右侧 Magpie 状态点显示本机 [Magpie](https://github.com/yetone/magpie) 网关状态：在线为绿点；配额剩余不高于 20% 时变琥珀色、不高于 10% 时变红并在标签显示最低百分比。点击状态点打开 Magpie 面板；悬停弹出卡片，展示今日用量、缓存配额与重置倒计时、活跃/最近请求，并可打开主窗口、刷新配额或复制网关地址。卡片通过 SSE 订阅新请求并闪烁提示。Magpie 离线时保留最近缓存并显示未连接。
+- Magpie 默认连接 `http://127.0.0.1:3425`，地址读取自 `%USERPROFILE%\.config\magpie\gateway.json`，可用环境变量 `MAGPIE_ADDR` 覆盖；若存在 `local-key` 会自动附带认证。快捷操作调用 `PATH` 中的 `magpie.com`（或 `magpie.exe`），也可用 `MAGPIE_CLI` 指定路径。
+- 节假日数据按年缓存在 `%LOCALAPPDATA%\rbar\holiday-cn\`，24 小时内不重复下载；过期或缺失的年份在后台刷新，离线时继续使用已有缓存。HTTP 请求使用 `ureq`，Magpie 实时请求流也通过同一客户端读取。
 - CPU 左侧的「中」或「英」表示前台窗口当前的输入模式。输入法未提供可读状态或使用其他语言布局时显示「—」。
 - rbar 驻留在通知区域（托盘），不在任务栏或 Alt+Tab 中显示。
 
@@ -43,11 +45,11 @@ rbar 自行预留顶部空间，无需为它额外设置顶部间距。安装程
 ```text
 src/
 ├── main.rs          # 程序入口：DPI 与窗口参数
-├── app.rs           # 应用状态及主栏、时钟弹窗的显示协调
+├── app.rs           # 应用状态及主栏、时钟/Magpie 弹窗的显示协调
 ├── tray.rs          # 托盘图标、退出菜单与图标绘制
 ├── platform/        # Windows 平台适配：AppBar、输入法状态
-├── ui/              # 界面组件：顶部栏、时钟弹窗、系统指标
-└── integrations/    # 外部数据：GlazeWM 连接与配置、holiday-cn 缓存
+├── ui/              # 界面组件：顶部栏、弹窗基类、时钟弹窗、Magpie 弹窗、系统指标
+└── integrations/    # 外部数据：GlazeWM 连接、holiday-cn 缓存、Magpie 状态与 SSE 流
 ```
 
 ## 开发与打包

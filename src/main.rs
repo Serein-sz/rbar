@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let width = unsafe { GetSystemMetrics(SM_CXSCREEN) as f32 * 96.0 / GetDpiForSystem() as f32 };
     let options = Options::new("rbar")
         .appearance(Appearance::Dark)
-        .theme(ui::clock_popup::theme())
+        .theme(ui::popup::theme())
         .locale(Locale::zh_cn())
         .mono_font(FontSpec::Name("Cascadia Mono".into()))
         .focused(false)

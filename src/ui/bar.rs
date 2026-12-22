@@ -1,6 +1,7 @@
-//! 顶部栏：工作区、平铺标题、时钟与系统状态。
+//! 顶部栏：工作区、时钟、Magpie 状态与系统指标。
 
 use crate::integrations::desktop::{Desktop, Workspace};
+use crate::integrations::magpie::{self, QuotaLevel, Snapshot};
 use crate::platform::appbar::HEIGHT_DIP;
 use crate::platform::ime::Mode;
 use crate::ui::metrics::Metrics;
@@ -12,22 +13,50 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 const BLACK: Color = Color::hex(0x000000);
 const WHITE: Color = Color::hex(0xfafafa);
+const LIGHT: Color = Color::hex(0xd4d4d4);
 const SUBTLE: Color = Color::hex(0xa1a1a1);
 const LINE: Color = Color::hex(0x292929);
+const GREEN: Color = Color::hex(0x34d399);
+const AMBER: Color = Color::hex(0xfbbf24);
+const RED: Color = Color::hex(0xf87171);
+const OFFLINE: Color = Color::hex(0x666666);
+const HOVER: Color = Color::hex(0x1a1a1a);
+const FLASH: Color = Color::hex(0x193027);
+const FLASH_HOVER: Color = Color::hex(0x234436);
+
+const MAGPIE_WIDTH: f32 = 88.;
+const MAGPIE_GAP: f32 = 6.;
+const METRICS_GAP: f32 = 10.;
+const METRICS_WIDTH: f32 = 153.;
+
+pub struct BarResult {
+    pub selection: Option<String>,
+    pub clock_hovered: bool,
+    pub magpie_hovered: bool,
+    pub magpie_anchor: Option<(f32, f32)>,
+    pub magpie_clicked: bool,
+}
 
 pub fn render(
     ui: &mut Ui<'_>,
     desktop: Option<&Desktop>,
     metrics: &mut Metrics,
     input: Mode,
-) -> (Option<String>, bool) {
+    magpie: &Snapshot,
+    magpie_flash: bool,
+) -> BarResult {
     let width = ui.window_size().0;
     let show_date = width >= 640.;
     let clock_width = if show_date { 220. } else { 88. };
     // 左右两侧等宽，标题和工作区数量变化时，时钟仍在屏幕正中。
     let side = ((width - clock_width) / 2. - 12.).max(0.);
-    let mut selection = None;
-    let mut clock_hovered = false;
+    let mut result = BarResult {
+        selection: None,
+        clock_hovered: false,
+        magpie_hovered: false,
+        magpie_anchor: None,
+        magpie_clicked: false,
+    };
     ui.column().fill().gap(0).bg(BLACK).children(|ui| {
         ui.row().fill().px(12).gap(0).items_center().children(|ui| {
             ui.row()
@@ -38,14 +67,14 @@ pub fn render(
                 .overflow_hidden()
                 .children(|ui| {
                     if let Some(desk) = desktop {
-                        selection = workspaces(ui, desk, side);
+                        result.selection = workspaces(ui, desk, side);
                     }
                 });
             ui.row()
                 .w(clock_width)
                 .gap(0)
                 .center()
-                .children(|ui| clock_hovered = clock(ui, show_date));
+                .children(|ui| result.clock_hovered = clock(ui, show_date));
             ui.row()
                 .w(side)
                 .gap(0)
@@ -53,15 +82,98 @@ pub fn render(
                 .justify_end()
                 .children(|ui| {
                     input_badge(ui, input);
-                    if side >= 189. {
-                        ui.row().w(10);
+                    let show_magpie = side >= MAGPIE_GAP + MAGPIE_WIDTH + 26.;
+                    let show_metrics =
+                        side >= MAGPIE_GAP + MAGPIE_WIDTH + METRICS_GAP + METRICS_WIDTH + 26.;
+                    if show_magpie {
+                        ui.row().w(MAGPIE_GAP);
+                        let (hovered, clicked, anchor) = magpie_badge(ui, magpie, magpie_flash);
+                        result.magpie_hovered = hovered;
+                        result.magpie_clicked = clicked;
+                        result.magpie_anchor = anchor;
+                    }
+                    if show_metrics {
+                        ui.row().w(METRICS_GAP);
                         metrics.draw(ui);
                     }
                 });
         });
         ui.row().w_fill().h(1).bg(LINE);
     });
-    (selection, clock_hovered)
+    result
+}
+
+fn magpie_badge(
+    ui: &mut Ui<'_>,
+    snapshot: &Snapshot,
+    flash: bool,
+) -> (bool, bool, Option<(f32, f32)>) {
+    let (dot_color, label, label_color, tooltip) = badge_state(snapshot, magpie::unix_now());
+    let response = ui
+        .canvas(MAGPIE_WIDTH, 26.)
+        .aria_role(Role::Button)
+        .aria_label(&tooltip)
+        .keys(&[Key::Space, Key::Enter])
+        .paint(|p| {
+            let (w, h) = p.size();
+            let state = p.response();
+            let hovered = state.hovered() || state.focus_ring() > 0.;
+            let bg = if hovered {
+                if flash { FLASH_HOVER } else { HOVER }
+            } else {
+                FLASH
+            };
+            if hovered || flash {
+                p.rounded(Rect::new(0., 0., w, h), 5., bg);
+            }
+            let dot_size = 8.;
+            let dot_x = 9.;
+            p.rounded(
+                Rect::new(dot_x, (h - dot_size) / 2., dot_size, dot_size),
+                dot_size / 2.,
+                dot_color,
+            );
+            let font = Font::ui(11.).weight(FontWeight::SEMIBOLD);
+            p.text(
+                font,
+                (dot_x + dot_size + 6., (h - 16.) / 2.),
+                &label,
+                label_color,
+            );
+        });
+    if response.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    let clicked = response.clicked()
+        || ui.key_pressed_on(&response, Key::Space)
+        || ui.key_pressed_on(&response, Key::Enter);
+    let rect = response.rect();
+    (response.hovered(), clicked, Some((rect.x, rect.w)))
+}
+
+fn badge_state(snapshot: &Snapshot, now: i64) -> (Color, String, Color, String) {
+    let worst = snapshot.worst_quota(now).filter(|_| snapshot.online);
+    let (dot_color, label, label_color) = match worst {
+        Some((lowest, QuotaLevel::Critical)) => (RED, format!("Magpie {lowest:.0}%"), RED),
+        Some((lowest, QuotaLevel::Warning)) => (AMBER, format!("Magpie {lowest:.0}%"), AMBER),
+        _ if snapshot.online => (GREEN, "Magpie".to_owned(), LIGHT),
+        _ => (OFFLINE, "Magpie".to_owned(), SUBTLE),
+    };
+    let mut tooltip = if snapshot.online {
+        "Magpie 运行中".to_owned()
+    } else {
+        "Magpie 未连接".to_owned()
+    };
+    if let Some((lowest, level)) = worst {
+        let hint = match level {
+            QuotaLevel::Critical => "（不足）",
+            QuotaLevel::Warning => "（偏低）",
+            QuotaLevel::Normal => "",
+        };
+        tooltip.push_str(&format!(" · 最低配额 {lowest:.0}%{hint}"));
+    }
+    tooltip.push_str(" · 点击打开面板");
+    (dot_color, label, label_color, tooltip)
 }
 
 fn input_badge(ui: &mut Ui<'_>, input: Mode) {
@@ -222,44 +334,69 @@ fn context(ui: &mut Ui<'_>, desk: &Desktop, hover: Option<&Workspace>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integrations::magpie::{QuotaCard, QuotaWindow};
     use cpui::{App, Context, Offscreen, Theme};
 
     struct TestBar {
         desktop: Desktop,
+        snapshot: Snapshot,
         clicks: Vec<String>,
+        magpie_clicks: usize,
+        magpie_hovered: bool,
+        magpie_anchor: Option<(f32, f32)>,
         metrics: Metrics,
     }
 
     impl App for TestBar {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let (selection, _) = render(ui, Some(&self.desktop), &mut self.metrics, Mode::Chinese);
-            if let Some(name) = selection {
+            let result = render(
+                ui,
+                Some(&self.desktop),
+                &mut self.metrics,
+                Mode::Chinese,
+                &self.snapshot,
+                false,
+            );
+            if let Some(name) = result.selection {
                 self.clicks.push(name);
             }
+            if result.magpie_clicked {
+                self.magpie_clicks += 1;
+            }
+            self.magpie_hovered = result.magpie_hovered;
+            self.magpie_anchor = result.magpie_anchor;
+        }
+    }
+
+    fn test_bar(desktop: Desktop) -> TestBar {
+        TestBar {
+            desktop,
+            snapshot: Snapshot::default(),
+            clicks: Vec::new(),
+            magpie_clicks: 0,
+            magpie_hovered: false,
+            magpie_anchor: None,
+            metrics: Metrics::default(),
         }
     }
 
     #[test]
     fn clicking_empty_workspace_sends_only_its_real_name_once() {
-        let mut app = TestBar {
-            desktop: Desktop {
-                spaces: vec![
-                    Workspace {
-                        name: "1".into(),
-                        current: true,
-                        ..Default::default()
-                    },
-                    Workspace {
-                        name: "2".into(),
-                        alias: Some("Terminal".into()),
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            },
-            clicks: Vec::new(),
-            metrics: Metrics::default(),
-        };
+        let mut app = test_bar(Desktop {
+            spaces: vec![
+                Workspace {
+                    name: "1".into(),
+                    current: true,
+                    ..Default::default()
+                },
+                Workspace {
+                    name: "2".into(),
+                    alias: Some("Terminal".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
@@ -271,5 +408,68 @@ mod tests {
             ctx.frame(&mut target, &mut app);
         }
         assert_eq!(app.clicks, ["2"]);
+    }
+
+    #[test]
+    fn clicking_magpie_badge_reports_hover_and_click() {
+        let mut app = test_bar(Desktop::default());
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let (x, width) = app.magpie_anchor.expect("badge anchor");
+        assert!(width > 0.);
+        let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
+        ctx.input.pointer = Some(center);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.magpie_hovered);
+        ctx.input.pressed = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.magpie_clicks, 1);
+    }
+
+    #[test]
+    fn magpie_badge_reflects_status_and_quota_thresholds() {
+        let mut snapshot = Snapshot {
+            online: true,
+            ..Snapshot::default()
+        };
+        let state = badge_state(&snapshot, 100);
+        assert_eq!(state.0, GREEN);
+        assert_eq!(state.1, "Magpie");
+
+        let mut card = QuotaCard {
+            provider: "codex".into(),
+            name: "ChatGPT".into(),
+            ..QuotaCard::default()
+        };
+        card.windows.push(QuotaWindow {
+            name: "5 hours".into(),
+            used: 80.,
+            remaining: 20.,
+            reset_at: None,
+        });
+        snapshot.cards = vec![card];
+        let state = badge_state(&snapshot, 100);
+        assert_eq!(state.0, AMBER);
+        assert_eq!(state.1, "Magpie 20%");
+
+        snapshot.cards[0].windows[0].remaining = 10.;
+        let state = badge_state(&snapshot, 100);
+        assert_eq!(state.0, RED);
+        assert_eq!(state.1, "Magpie 10%");
+
+        snapshot.cards[0].windows[0].reset_at = Some(99);
+        let state = badge_state(&snapshot, 100);
+        assert_eq!(state.0, GREEN);
+        assert_eq!(state.1, "Magpie");
+
+        snapshot.online = false;
+        snapshot.cards[0].windows[0].reset_at = None;
+        snapshot.cards[0].windows[0].remaining = 5.;
+        let state = badge_state(&snapshot, 100);
+        assert_eq!(state.0, OFFLINE);
+        assert_eq!(state.1, "Magpie");
     }
 }

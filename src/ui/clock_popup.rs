@@ -1,19 +1,18 @@
 //! 悬停时钟时弹出的月历与指针式时钟弹窗。
 
 use crate::integrations::holidays::{Days, Kind};
-use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use cpui::{
-    Color, Date, IconName, LineCap, Options, Painter, Path, Rect, StrokeStyle, Theme, Ui, Window,
-};
+use crate::ui::popup;
+use cpui::{Color, Date, IconName, LineCap, Painter, Path, Rect, StrokeStyle, Ui};
 use std::time::Duration;
-use windows::Win32::Foundation::{HWND, POINT, RECT, SYSTEMTIME};
+use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindowVisible};
 
-const MARGIN: f32 = 12.;
 const CARD_WIDTH: f32 = 432.;
 const CARD_HEIGHT: f32 = 304.;
-pub const WINDOW_SIZE: (f32, f32) = (CARD_WIDTH + MARGIN * 2., CARD_HEIGHT + MARGIN * 2.);
+pub const WINDOW_SIZE: (f32, f32) = (
+    CARD_WIDTH + popup::MARGIN * 2.,
+    CARD_HEIGHT + popup::MARGIN * 2.,
+);
 
 const CARD: Color = Color::hex(0x111111);
 const LINE: Color = Color::hex(0x292929);
@@ -35,52 +34,12 @@ const CLOCK_SIZE: f32 = 132.;
 const CELL_WIDTH: f32 = 32.;
 const CELL_HEIGHT: f32 = 34.;
 
-pub fn theme() -> Theme {
-    let mut theme = Theme::dark().with_accent(WHITE).with_font_size(13.0);
-    theme.shadow = Color::hex(0x000000).alpha(0.55);
-    theme
+pub fn options(x: f32, y: f32) -> cpui::Options {
+    popup::options("rbar 日历", WINDOW_SIZE, x, y)
 }
 
-pub fn options(x: f32, y: f32) -> Options {
-    Options::new("rbar 日历")
-        .position(x, y)
-        .size(WINDOW_SIZE.0, WINDOW_SIZE.1)
-        .decorations(false)
-        .resizable(false)
-        .focused(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .transparent(true)
-        .visible(false)
-        .parent(Window::MAIN)
-}
-
-/// DIP band above the popup that keeps it open while the pointer crosses from the clock's hover
-/// area (which is shorter than the bar) into the popup below.
-const BRIDGE_DIP: f32 = 8.;
-
-/// Whether the mouse pointer is inside the popup window or the narrow transition band directly
-/// above it, so moving from the clock into the popup never crosses a dead zone.
 pub fn pointer_over(hwnd: isize) -> bool {
-    unsafe {
-        let mut point = POINT::default();
-        let mut rect = RECT::default();
-        if GetCursorPos(&mut point).is_err()
-            || GetWindowRect(HWND(hwnd as *mut _), &mut rect).is_err()
-        {
-            return false;
-        }
-        over_region(point, rect)
-    }
-}
-
-fn over_region(point: POINT, rect: RECT) -> bool {
-    let scale = (rect.right - rect.left) as f32 / WINDOW_SIZE.0;
-    let bridge = (BRIDGE_DIP * scale).round() as i32;
-    point.x >= rect.left
-        && point.x < rect.right
-        && point.y >= rect.top - bridge
-        && point.y < rect.bottom
+    popup::pointer_over(hwnd, WINDOW_SIZE.0)
 }
 
 fn first_of_month(date: Date) -> Date {
@@ -90,22 +49,13 @@ fn first_of_month(date: Date) -> Date {
 pub fn render(ui: &mut Ui<'_>, holidays: &Days, month: &mut Option<Date>) -> bool {
     let now = unsafe { GetLocalTime() };
     ui.request_repaint_after(Duration::from_millis(1000 - u64::from(now.wMilliseconds)));
-    if let Ok(handle) = ui.window_handle()
-        && let RawWindowHandle::Win32(win32) = handle.as_raw()
-    {
-        let hwnd = HWND(win32.hwnd.get() as *mut _);
-        crate::platform::appbar::mark_popup_window(hwnd);
-        // winit 在显示窗口时会重写扩展样式；显示后再画一帧以恢复工具窗口和 no-activate 样式。
-        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            ui.request_repaint();
-        }
-    }
+    popup::keep_style(ui);
     let today =
         Date::new(now.wYear.into(), now.wMonth as u8, now.wDay as u8).unwrap_or_else(Date::today);
     let visible_month = *month.get_or_insert_with(|| first_of_month(today));
 
     let mut hovered = false;
-    ui.column().fill().p(MARGIN).children(|ui| {
+    ui.column().fill().p(popup::MARGIN).children(|ui| {
         let ((), card) = ui
             .column()
             .fill()
@@ -340,6 +290,7 @@ fn polar(center: (f32, f32), radius: f32, degrees: f32) -> (f32, f32) {
 mod tests {
     use super::*;
     use cpui::{App, Context, Offscreen};
+    use windows::Win32::Foundation::{POINT, RECT};
 
     struct Preview {
         days: Days,
@@ -375,7 +326,7 @@ mod tests {
             right: 1188,
             bottom: 360,
         };
-        let at = |x, y| over_region(POINT { x, y }, rect);
+        let at = |x, y| popup::over_region(POINT { x, y }, rect, WINDOW_SIZE.0);
         // 时钟悬停区底边（约为 y=29）与弹窗顶边之间的过渡带。
         assert!(at(850, 30));
         assert!(at(960, 30));
@@ -395,9 +346,21 @@ mod tests {
             right: 1782,
             bottom: 540,
         };
-        assert!(over_region(POINT { x: 1440, y: 37 }, hidpi));
-        assert!(!over_region(POINT { x: 1440, y: 35 }, hidpi));
-        assert!(!over_region(POINT { x: 1050, y: 40 }, hidpi));
+        assert!(popup::over_region(
+            POINT { x: 1440, y: 37 },
+            hidpi,
+            WINDOW_SIZE.0
+        ));
+        assert!(!popup::over_region(
+            POINT { x: 1440, y: 35 },
+            hidpi,
+            WINDOW_SIZE.0
+        ));
+        assert!(!popup::over_region(
+            POINT { x: 1050, y: 40 },
+            hidpi,
+            WINDOW_SIZE.0
+        ));
     }
 
     #[test]
@@ -410,7 +373,7 @@ mod tests {
 
         let mut target =
             Offscreen::new_transparent(WINDOW_SIZE.0, WINDOW_SIZE.1, 1.).expect("offscreen target");
-        let mut ctx = Context::new(theme());
+        let mut ctx = Context::new(popup::theme());
         let mut preview = Preview { days, month: None };
         ctx.frame(&mut target, &mut preview);
         assert!(preview.month.is_some());
