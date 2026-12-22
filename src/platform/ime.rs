@@ -1,3 +1,5 @@
+//! 查询前台窗口当前的输入法模式。
+
 use cpui::Waker;
 use std::sync::{Arc, Mutex};
 use std::thread;

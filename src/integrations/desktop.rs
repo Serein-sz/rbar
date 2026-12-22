@@ -1,3 +1,5 @@
+//! GlazeWM 配置解析与工作区模型。
+
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
 

@@ -1,7 +1,9 @@
-use crate::appbar::HEIGHT_DIP;
-use crate::desktop::{Desktop, Workspace};
-use crate::ime::Mode;
-use crate::metrics::Metrics;
+//! 顶部栏：工作区、平铺标题、时钟与系统状态。
+
+use crate::integrations::desktop::{Desktop, Workspace};
+use crate::platform::appbar::HEIGHT_DIP;
+use crate::platform::ime::Mode;
+use crate::ui::metrics::Metrics;
 use cpui::{
     Color, CursorIcon, Font, FontWeight, IconName, Key, Painter, Rect, Ui, accesskit::Role,
 };

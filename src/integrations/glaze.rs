@@ -1,4 +1,6 @@
-use crate::desktop::{Desktop, configured};
+//! GlazeWM 本地 WebSocket 客户端。
+
+use crate::integrations::desktop::{Desktop, configured};
 use cpui::Waker;
 use serde_json::Value;
 use std::io::ErrorKind;

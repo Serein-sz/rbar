@@ -1,4 +1,6 @@
-use crate::holidays::{Days, Kind};
+//! 悬停时钟时弹出的月历与指针式时钟弹窗。
+
+use crate::integrations::holidays::{Days, Kind};
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{
     Color, Date, IconName, LineCap, Options, Painter, Path, Rect, StrokeStyle, Theme, Ui, Window,
@@ -92,7 +94,7 @@ pub fn render(ui: &mut Ui<'_>, holidays: &Days, month: &mut Option<Date>) -> boo
         && let RawWindowHandle::Win32(win32) = handle.as_raw()
     {
         let hwnd = HWND(win32.hwnd.get() as *mut _);
-        crate::appbar::mark_popup_window(hwnd);
+        crate::platform::appbar::mark_popup_window(hwnd);
         // winit 在显示窗口时会重写扩展样式；显示后再画一帧以恢复工具窗口和 no-activate 样式。
         if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
             ui.request_repaint();

@@ -1,4 +1,6 @@
-use crate::appbar::HEIGHT_DIP;
+//! CPU / 内存采样与趋势图绘制。
+
+use crate::platform::appbar::HEIGHT_DIP;
 use cpui::{Color, FillRule, Font, FontWeight, LineJoin, Painter, Path, Sizing, StrokeStyle, Ui};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

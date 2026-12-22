@@ -1,3 +1,5 @@
+//! Windows AppBar 注册、定位与窗口扩展样式。
+
 use std::cell::Cell;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{

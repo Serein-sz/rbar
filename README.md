@@ -38,6 +38,18 @@ window_rules:
 
 rbar 自行预留顶部空间，无需为它额外设置顶部间距。安装程序不会改写 GlazeWM 配置。
 
+## 项目结构
+
+```text
+src/
+├── main.rs          # 程序入口：DPI 与窗口参数
+├── app.rs           # 应用状态及主栏、时钟弹窗的显示协调
+├── tray.rs          # 托盘图标、退出菜单与图标绘制
+├── platform/        # Windows 平台适配：AppBar、输入法状态
+├── ui/              # 界面组件：顶部栏、时钟弹窗、系统指标
+└── integrations/    # 外部数据：GlazeWM 连接与配置、holiday-cn 缓存
+```
+
 ## 开发与打包
 
 在 Windows 上安装 Rust stable、MSVC C++ 构建工具和 Windows SDK，在仓库根目录执行以下命令。

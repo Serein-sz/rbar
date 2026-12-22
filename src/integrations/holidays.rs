@@ -1,3 +1,5 @@
+//! holiday-cn 节假日数据获取、后台刷新与磁盘缓存。
+
 use cpui::{Date, Waker};
 use serde::Deserialize;
 use std::collections::HashMap;
