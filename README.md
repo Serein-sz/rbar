@@ -1,0 +1,50 @@
+# rbar
+
+[![CI](https://github.com/Serein-sz/rbar/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Serein-sz/rbar/actions/workflows/ci.yml)
+
+rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) 的轻量顶部栏。它通过 Windows AppBar 在主屏顶部预留 32 个逻辑像素，随 DPI 缩放。正常退出时会归还工作区。
+
+- 点击左侧编号切换工作区。白色高亮表示主屏当前工作区，圆点表示已有窗口。悬停可查看工作区别名与窗口数量。
+- 工作区右侧显示平铺方向和当前窗口标题。使用 GlazeWM 快捷键时，顶部栏同步更新。
+- 右侧显示 GlazeWM 连接状态、本地日期和时间。GlazeWM 离线时，rbar 会定期尝试重新连接。
+
+## 安装
+
+在 Windows 10 或 11 x64 上，从 [Releases](https://github.com/Serein-sz/rbar/releases/latest) 选择一种方式。
+
+| 文件 | 用途 |
+| --- | --- |
+| `rbar-v版本号-x86_64-pc-windows-msvc-setup.exe` | 为当前用户安装，默认目录为 `%LOCALAPPDATA%\Programs\rbar`。自动创建开始菜单快捷方式并注册 App Paths，可选桌面快捷方式。 |
+| `rbar-v版本号-x86_64-pc-windows-msvc.zip` | 便携版，解压后运行 `rbar.exe`。 |
+| `SHA256SUMS.txt` | 可使用 PowerShell 的 `Get-FileHash` 核对下载文件。 |
+
+安装后可以从开始菜单启动，或按 `Win+R` 输入 `rbar`。需要退出时可右击任务栏中的 rbar 图标并关闭窗口。安装版可从 Windows 设置的应用列表卸载。
+
+## GlazeWM 配置
+
+rbar 通过本机 `ws://127.0.0.1:6123` 连接 GlazeWM，已在 GlazeWM 3.10.1 上验证。它读取 `%USERPROFILE%\.glzr\glazewm\config.yaml` 中的工作区顺序和别名，也可用环境变量 `GLAZEWM_CONFIG_PATH` 指定配置文件。无法读取配置时，仅展示 GlazeWM 返回的活动工作区。
+
+为避免顶部栏参与平铺，将以下规则合并到已有的 `window_rules` 列表并重新加载 GlazeWM 配置。
+
+```yaml
+window_rules:
+  - commands: ["ignore"]
+    match:
+      - window_process: { equals: "rbar" }
+```
+
+rbar 自行预留顶部空间，无需为它额外设置顶部间距。安装程序不会改写 GlazeWM 配置。
+
+## 开发与打包
+
+在 Windows 上安装 Rust stable、MSVC C++ 构建工具和 Windows SDK，在仓库根目录执行以下命令。
+
+```powershell
+cargo run --locked
+cargo test --locked
+cargo build --locked --release --target x86_64-pc-windows-msvc
+```
+
+安装 Inno Setup 6.7.4 后运行 `.\installer\package.ps1`，可用 `-Compiler` 指定 `ISCC.exe` 路径。生成的安装包和便携 ZIP 位于 `dist\`。
+
+推送与 `Cargo.toml` 版本号一致的标签（例如 `v0.1.0`）会触发 [Release 工作流](https://github.com/Serein-sz/rbar/actions/workflows/release.yml)。工作流先检查格式、Clippy 和测试，通过后构建 Windows x64 版本并发布两个安装文件和 SHA-256 校验清单。
