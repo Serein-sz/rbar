@@ -8,6 +8,7 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 - 工作区右侧显示平铺方向和当前窗口标题。使用 GlazeWM 快捷键时，顶部栏同步更新。
 - 顶部栏中央显示本地日期和时间。右侧显示 CPU 和物理内存使用率及最近 30 秒的趋势图。GlazeWM 离线时，rbar 会定期尝试重新连接。
 - CPU 左侧的「中」或「英」表示前台窗口当前的输入模式。输入法未提供可读状态或使用其他语言布局时显示「—」。
+- rbar 驻留在通知区域（托盘），不在任务栏或 Alt+Tab 中显示。
 
 ## 安装
 
@@ -19,7 +20,7 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 | `rbar-v版本号-x86_64-pc-windows-msvc.zip` | 便携版，解压后运行 `rbar.exe`。 |
 | `SHA256SUMS.txt` | 可使用 PowerShell 的 `Get-FileHash` 核对下载文件。 |
 
-安装后可以从开始菜单启动，或按 `Win+R` 输入 `rbar`。需要退出时可右击任务栏中的 rbar 图标并关闭窗口。安装版可从 Windows 设置的应用列表卸载。
+安装后可以从开始菜单启动，或按 `Win+R` 输入 `rbar`。需要退出时可右击通知区域中的 rbar 图标并选择「退出 rbar」。安装版可从 Windows 设置的应用列表卸载。
 
 ## GlazeWM 配置
 

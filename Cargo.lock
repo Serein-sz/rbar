@@ -615,6 +615,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpui-desktop"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488ea664d2958fb4f728261acae523b1e59c31720186a1f6718382ac257af406"
+dependencies = [
+ "async-channel",
+ "cpui",
+ "futures-lite",
+ "libc",
+ "objc2 0.6.5",
+ "windows 0.62.2",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "cpui-icons"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1927,6 +1943,7 @@ name = "rbar"
 version = "0.1.0"
 dependencies = [
  "cpui",
+ "cpui-desktop",
  "serde_json",
  "serde_yaml_ng",
  "tungstenite",

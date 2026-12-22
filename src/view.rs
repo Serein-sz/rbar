@@ -62,23 +62,18 @@ pub fn render(
 }
 
 fn input_badge(ui: &mut Ui<'_>, input: Mode) {
-    let (label, bg, fg) = match input {
-        Mode::Chinese => ("中", WHITE, BLACK),
-        Mode::English => ("英", Color::hex(0x292929), WHITE),
-        Mode::Unknown => ("—", Color::hex(0x1c1c1c), SUBTLE),
+    let (label, fg) = match input {
+        Mode::Chinese => ("中", WHITE),
+        Mode::English => ("英", WHITE),
+        Mode::Unknown => ("—", SUBTLE),
     };
-    ui.row()
-        .size(26, 22)
-        .rounded(5)
-        .bg(bg)
-        .center()
-        .children(|ui| {
-            ui.text(label)
-                .text_size(13)
-                .line_height(18)
-                .font_semibold()
-                .text_color(fg);
-        });
+    ui.row().size(26, 22).center().children(|ui| {
+        ui.text(label)
+            .text_size(13)
+            .line_height(18)
+            .font_semibold()
+            .text_color(fg);
+    });
 }
 
 fn clock(ui: &mut Ui<'_>, show_date: bool) {

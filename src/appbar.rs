@@ -10,11 +10,11 @@ use windows::Win32::UI::Shell::{
     SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, MA_NOACTIVATE, MINMAXINFO, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WINDOWPOS,
-    WM_ACTIVATE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, MA_NOACTIVATE, MINMAXINFO,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
+    WINDOWPOS, WM_ACTIVATE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO,
     WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_CAPTION,
-    WS_POPUP, WS_THICKFRAME,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{Error, Result};
 
@@ -58,6 +58,10 @@ pub fn attach(hwnd: HWND) -> Result<AppBar> {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let popup = (style & !(WS_CAPTION.0 | WS_THICKFRAME.0)) | WS_POPUP.0;
         SetWindowLongPtrW(hwnd, GWL_STYLE, popup as isize);
+        // 作为工具窗口，不出现在任务栏和 Alt+Tab 中。
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let tool = (ex_style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, tool);
     }
     if let Err(err) = position(hwnd) {
         detach(hwnd);
