@@ -204,16 +204,6 @@ fn tab(p: &mut Painter<'_>, space: &Workspace) {
 }
 
 fn context(ui: &mut Ui<'_>, desk: &Desktop, hover: Option<&Workspace>) {
-    ui.canvas(23, 16).pointer_events_none().paint(|p| {
-        p.rounded(Rect::new(0., 1., 16., 14.), 3., SUBTLE);
-        p.rounded(Rect::new(1.25, 2.25, 13.5, 11.5), 2., BLACK);
-        let split = if desk.vertical {
-            Rect::new(1., 7.4, 14., 1.2)
-        } else {
-            Rect::new(7.4, 1., 1.2, 14.)
-        };
-        p.rect(split, SUBTLE);
-    });
     let label = match hover {
         Some(space) => {
             let name = space.alias.as_deref().unwrap_or(&space.name);
