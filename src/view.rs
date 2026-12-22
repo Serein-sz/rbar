@@ -1,5 +1,7 @@
 use crate::appbar::HEIGHT_DIP;
 use crate::desktop::{Desktop, Workspace};
+use crate::ime::Mode;
+use crate::metrics::Metrics;
 use cpui::{
     Color, CursorIcon, Font, FontWeight, IconName, Key, Painter, Rect, Ui, accesskit::Role,
 };
@@ -11,50 +13,100 @@ const WHITE: Color = Color::hex(0xfafafa);
 const SUBTLE: Color = Color::hex(0xa1a1a1);
 const LINE: Color = Color::hex(0x292929);
 
-pub fn render(ui: &mut Ui<'_>, desktop: Option<&Desktop>) -> Option<String> {
+pub fn render(
+    ui: &mut Ui<'_>,
+    desktop: Option<&Desktop>,
+    metrics: &mut Metrics,
+    input: Mode,
+) -> Option<String> {
     let width = ui.window_size().0;
-    let now = unsafe { GetLocalTime() };
-    ui.request_repaint_after(Duration::from_millis(1000 - u64::from(now.wMilliseconds)));
+    let show_date = width >= 640.;
+    let clock_width = if show_date { 220. } else { 88. };
+    // 左右两侧等宽，标题和工作区数量变化时，时钟仍在屏幕正中。
+    let side = ((width - clock_width) / 2. - 12.).max(0.);
     let mut selection = None;
     ui.column().fill().gap(0).bg(BLACK).children(|ui| {
         ui.row().fill().px(12).gap(0).items_center().children(|ui| {
-            if let Some(desk) = desktop {
-                selection = workspaces(ui, desk, width);
-            } else {
-                ui.spacer();
-            }
-            if width >= 800. || desktop.is_none() {
-                connection(ui, desktop);
-                divider(ui);
-            }
-            if width >= 800. {
-                let day = ["日", "一", "二", "三", "四", "五", "六"][now.wDayOfWeek as usize];
-                ui.canvas(22, 16).pointer_events_none().paint(|p| {
-                    p.icon(IconName::Calendar, Rect::new(0., 1., 14., 14.), SUBTLE);
+            ui.row()
+                .w(side)
+                .h_fill()
+                .gap(0)
+                .items_center()
+                .overflow_hidden()
+                .children(|ui| {
+                    if let Some(desk) = desktop {
+                        selection = workspaces(ui, desk, side);
+                    }
                 });
-                ui.text(format_args!("{}月{}日  周{day}", now.wMonth, now.wDay))
-                    .text_size(12)
-                    .text_color(Color::hex(0xcccccc));
-                ui.row().w(14);
-            }
-            ui.text(format_args!(
-                "{:02}:{:02}:{:02}",
-                now.wHour, now.wMinute, now.wSecond
-            ))
-            .mono()
-            .text_size(13)
-            .tabular_nums(true)
-            .text_color(WHITE);
+            ui.row()
+                .w(clock_width)
+                .gap(0)
+                .center()
+                .children(|ui| clock(ui, show_date));
+            ui.row()
+                .w(side)
+                .gap(0)
+                .items_center()
+                .justify_end()
+                .children(|ui| {
+                    input_badge(ui, input);
+                    if side >= 189. {
+                        ui.row().w(10);
+                        metrics.draw(ui);
+                    }
+                });
         });
         ui.row().w_fill().h(1).bg(LINE);
     });
     selection
 }
 
-fn workspaces(ui: &mut Ui<'_>, desk: &Desktop, width: f32) -> Option<String> {
+fn input_badge(ui: &mut Ui<'_>, input: Mode) {
+    let (label, bg, fg) = match input {
+        Mode::Chinese => ("中", WHITE, BLACK),
+        Mode::English => ("英", Color::hex(0x292929), WHITE),
+        Mode::Unknown => ("—", Color::hex(0x1c1c1c), SUBTLE),
+    };
+    ui.row()
+        .size(26, 22)
+        .rounded(5)
+        .bg(bg)
+        .center()
+        .children(|ui| {
+            ui.text(label)
+                .text_size(13)
+                .line_height(18)
+                .font_semibold()
+                .text_color(fg);
+        });
+}
+
+fn clock(ui: &mut Ui<'_>, show_date: bool) {
+    let now = unsafe { GetLocalTime() };
+    ui.request_repaint_after(Duration::from_millis(1000 - u64::from(now.wMilliseconds)));
+    if show_date {
+        let day = ["日", "一", "二", "三", "四", "五", "六"][now.wDayOfWeek as usize];
+        ui.canvas(22, 16).pointer_events_none().paint(|p| {
+            p.icon(IconName::Calendar, Rect::new(0., 1., 14., 14.), SUBTLE);
+        });
+        ui.text(format_args!("{}月{}日  周{day}", now.wMonth, now.wDay))
+            .text_size(12)
+            .text_color(Color::hex(0xcccccc));
+        ui.row().w(14);
+    }
+    ui.text(format_args!(
+        "{:02}:{:02}:{:02}",
+        now.wHour, now.wMinute, now.wSecond
+    ))
+    .mono()
+    .text_size(13)
+    .tabular_nums(true)
+    .text_color(WHITE);
+}
+
+fn workspaces(ui: &mut Ui<'_>, desk: &Desktop, available: f32) -> Option<String> {
     let mut selection = None;
     let mut hover = None;
-    let available = width - if width >= 800. { 334. } else { 96. };
     let pitch = (available / desk.spaces.len().max(1) as f32).clamp(16., 32.);
     for space in &desk.spaces {
         let response = ui.key(&space.name, |ui| {
@@ -80,7 +132,7 @@ fn workspaces(ui: &mut Ui<'_>, desk: &Desktop, width: f32) -> Option<String> {
             selection = Some(space.name.clone());
         }
     }
-    if width - pitch * desk.spaces.len() as f32 > 448. {
+    if available - pitch * desk.spaces.len() as f32 > 120. {
         slash(ui);
         context(ui, desk, hover);
     } else {
@@ -92,12 +144,6 @@ fn workspaces(ui: &mut Ui<'_>, desk: &Desktop, width: f32) -> Option<String> {
 fn slash(ui: &mut Ui<'_>) {
     ui.canvas(34, 20).pointer_events_none().paint(|p| {
         p.line((13., 19.), (21., 1.), 1., Color::hex(0x414141));
-    });
-}
-
-fn divider(ui: &mut Ui<'_>) {
-    ui.canvas(33, 16).pointer_events_none().paint(|p| {
-        p.rect(Rect::new(16., 0., 1., 16.), LINE);
     });
 }
 
@@ -172,22 +218,6 @@ fn context(ui: &mut Ui<'_>, desk: &Desktop, hover: Option<&Workspace>) {
         .text_color(Color::hex(0xd4d4d4));
 }
 
-fn connection(ui: &mut Ui<'_>, desktop: Option<&Desktop>) {
-    let (color, label) = match desktop {
-        None => (SUBTLE, "GlazeWM 未连接"),
-        Some(desk) if desk.paused => (Color::hex(0xffb224), "GlazeWM 已暂停"),
-        Some(_) => (Color::hex(0x46d694), "GlazeWM"),
-    };
-    ui.canvas(16, 14).pointer_events_none().paint(|p| {
-        p.rounded(Rect::new(0., 1., 12., 12.), 6., color.alpha(0.13));
-        p.rounded(Rect::new(3., 4., 6., 6.), 3., color);
-    });
-    ui.text(label)
-        .text_size(12)
-        .font_medium()
-        .text_color(SUBTLE);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,11 +226,12 @@ mod tests {
     struct TestBar {
         desktop: Desktop,
         clicks: Vec<String>,
+        metrics: Metrics,
     }
 
     impl App for TestBar {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            if let Some(name) = render(ui, Some(&self.desktop)) {
+            if let Some(name) = render(ui, Some(&self.desktop), &mut self.metrics, Mode::Chinese) {
                 self.clicks.push(name);
             }
         }
@@ -225,6 +256,7 @@ mod tests {
                 ..Default::default()
             },
             clicks: Vec::new(),
+            metrics: Metrics::default(),
         };
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());

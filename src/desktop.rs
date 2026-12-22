@@ -14,7 +14,6 @@ pub struct Desktop {
     pub spaces: Vec<Workspace>,
     pub title: String,
     pub vertical: bool,
-    pub paused: bool,
 }
 
 pub fn configured() -> Vec<Workspace> {
@@ -83,7 +82,7 @@ fn inspect(node: &Value) -> (usize, &str) {
 }
 
 impl Desktop {
-    pub fn from_monitors(data: &Value, config: &[Workspace], paused: bool) -> Option<Self> {
+    pub fn from_monitors(data: &Value, config: &[Workspace]) -> Option<Self> {
         let monitors = data["monitors"].as_array()?;
         let primary = monitors
             .iter()
@@ -91,7 +90,6 @@ impl Desktop {
             .unwrap_or(0);
         let mut desktop = Self {
             spaces: config.to_vec(),
-            paused,
             ..Self::default()
         };
         for (i, monitor) in monitors.iter().enumerate() {
@@ -147,7 +145,7 @@ mod tests {
                     {"type":"window","title":"A","id":"a"},{"type":"window","title":"B","id":"b","hasFocus":true}
                 ]}]}]}
         ]});
-        let desk = Desktop::from_monitors(&data, &config, false).unwrap();
+        let desk = Desktop::from_monitors(&data, &config).unwrap();
         assert_eq!(desk.spaces.len(), 3);
         assert_eq!(desk.spaces[0].alias.as_deref(), Some("Browser"));
         assert_eq!(desk.spaces[0].windows, 0);
@@ -160,8 +158,8 @@ mod tests {
     #[test]
     fn uses_live_spaces_without_config() {
         let data = json!({"monitors":[{"children":[{"type":"workspace","name":"dev","isDisplayed":true,"children":[]}]}]});
-        let desk = Desktop::from_monitors(&data, &[], true).unwrap();
+        let desk = Desktop::from_monitors(&data, &[]).unwrap();
         assert_eq!(desk.spaces[0].name, "dev");
-        assert!(desk.spaces[0].current && desk.paused);
+        assert!(desk.spaces[0].current);
     }
 }

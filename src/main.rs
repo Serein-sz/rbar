@@ -3,6 +3,8 @@
 mod appbar;
 mod desktop;
 mod glaze;
+mod ime;
+mod metrics;
 mod view;
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -17,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, IsWindowVisible,
 struct Rbar {
     glaze: Option<glaze::Glaze>,
     bar: Option<appbar::AppBar>,
+    metrics: metrics::Metrics,
+    input: Option<ime::Monitor>,
 }
 
 impl App for Rbar {
@@ -39,7 +43,10 @@ impl App for Rbar {
         let glaze = self
             .glaze
             .get_or_insert_with(|| glaze::Glaze::start(ui.waker()));
-        if let Some(name) = view::render(ui, glaze.desktop()) {
+        let input = self
+            .input
+            .get_or_insert_with(|| ime::Monitor::start(ui.waker()));
+        if let Some(name) = view::render(ui, glaze.desktop(), &mut self.metrics, input.current()) {
             glaze.focus(name);
         }
     }

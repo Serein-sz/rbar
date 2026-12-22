@@ -9,7 +9,6 @@ use std::time::Duration;
 use tungstenite::{Message, WebSocket};
 
 const MONITORS: &str = "query monitors";
-const PAUSED: &str = "query paused";
 const SUBSCRIBE: &str = "sub -e focus_changed focused_container_moved workspace_activated workspace_deactivated workspace_updated monitor_added monitor_removed monitor_updated window_managed window_unmanaged tiling_direction_changed user_config_changed pause_changed";
 
 pub struct Glaze {
@@ -87,9 +86,7 @@ fn session(
         .get_mut()
         .set_read_timeout(Some(Duration::from_millis(60)))?;
     let mut config = configured();
-    let mut paused = false;
     send(&mut socket, SUBSCRIBE)?;
-    send(&mut socket, PAUSED)?;
     send(&mut socket, MONITORS)?;
     let mut pending = true;
     let mut dirty = false;
@@ -113,10 +110,8 @@ fn session(
         let msg: Value = serde_json::from_str(&text)?;
         let data = &msg["data"];
         if msg["messageType"] == "event_subscription" {
-            match data["eventType"].as_str() {
-                Some("user_config_changed") => config = configured(),
-                Some("pause_changed") => send(&mut socket, PAUSED)?,
-                _ => {}
+            if data["eventType"] == "user_config_changed" {
+                config = configured();
             }
             dirty = true;
         } else {
@@ -131,15 +126,10 @@ fn session(
             match command {
                 MONITORS => {
                     pending = false;
-                    let desktop = Desktop::from_monitors(data, &config, paused)
-                        .ok_or("Invalid monitor data")?;
+                    let desktop =
+                        Desktop::from_monitors(data, &config).ok_or("Invalid monitor data")?;
                     updates.send(Some(desktop))?;
                     waker.wake();
-                }
-                PAUSED => {
-                    let new_value = data.as_bool().unwrap_or(false);
-                    dirty |= paused != new_value;
-                    paused = new_value;
                 }
                 SUBSCRIBE => {}
                 _ => dirty = true,
