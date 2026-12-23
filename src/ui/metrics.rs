@@ -1,4 +1,4 @@
-//! CPU / 内存采样与趋势图绘制。
+//! CPU / RAM 采样与趋势图绘制。
 
 use crate::platform::appbar::HEIGHT_DIP;
 use cpui::{Color, FillRule, Font, FontWeight, LineJoin, Painter, Path, Sizing, StrokeStyle, Ui};
@@ -89,7 +89,7 @@ impl Metrics {
         });
         self.cpu.card(ui, "CPU", CYAN);
         ui.row().w(5);
-        self.memory.card(ui, "内存", PURPLE);
+        self.memory.card(ui, "RAM", PURPLE);
     }
 }
 
