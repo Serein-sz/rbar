@@ -65,7 +65,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          sha256sum rbar-*.zip rbar-*-setup.exe > SHA256SUMS.txt
+          test -f latest.json
+          sha256sum rbar-*.zip rbar-v*-x86_64-pc-windows-msvc.exe rbar-*-setup.exe > SHA256SUMS.txt
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --clobber
           else

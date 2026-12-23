@@ -5,6 +5,7 @@ mod integrations;
 mod platform;
 mod tray;
 mod ui;
+mod updates;
 
 use cpui::{Appearance, FontSpec, Locale, Options};
 use windows::Win32::UI::HiDpi::{
@@ -13,6 +14,12 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    if let Some(code) = updates::run_helper_if_requested(&args) {
+        std::process::exit(code);
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }

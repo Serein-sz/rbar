@@ -1,36 +1,127 @@
-//! 托盘图标绘制与退出菜单事件。
+//! 托盘图标绘制、更新菜单与退出事件。
 
 use cpui::{Bitmap, Waker};
 use cpui_desktop::{Tray, TrayEvent, TrayItem, TrayMenu};
 
+use crate::updates::{self, State as UpdateState};
+
 const TRAY_ID: &str = "com.rbar.Rbar";
+const CHECK_ID: &str = "check-update";
+const RESTART_ID: &str = "restart-update";
 const QUIT_ID: &str = "quit";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    CheckUpdate,
+    RestartUpdate,
+    Quit,
+}
 
 #[derive(Default)]
 pub struct TrayIcon {
     started: bool,
     tray: Option<Tray>,
+    menu: Option<TrayMenu>,
+    tooltip: String,
 }
 
 impl TrayIcon {
-    /// 首次调用时创建托盘图标；返回用户是否从菜单选择了退出。
-    pub fn quit_requested(&mut self, waker: Waker) -> bool {
+    /// 首次调用时创建托盘图标，并在更新状态变化时刷新菜单与提示。
+    pub fn poll(
+        &mut self,
+        waker: Waker,
+        update: &UpdateState,
+        notice_active: bool,
+    ) -> Option<TrayAction> {
         if !self.started {
             self.started = true;
             match Tray::new(TRAY_ID, &icon()) {
                 Ok(tray) => {
                     tray.wake_with(waker);
-                    tray.set_tooltip("rbar");
-                    tray.set_menu(&TrayMenu::new().item(TrayItem::new(QUIT_ID, "退出 rbar")));
                     self.tray = Some(tray);
                 }
                 Err(err) => eprintln!("无法创建托盘图标: {err}"),
             }
         }
-        self.tray.as_ref().is_some_and(|tray| {
-            tray.events()
-                .any(|event| matches!(event, TrayEvent::Menu(id) if id == QUIT_ID))
-        })
+        let tray = self.tray.as_ref()?;
+        let tooltip = update_tooltip(update, notice_active, updates::CURRENT_VERSION);
+        if self.tooltip != tooltip {
+            tray.set_tooltip(&tooltip);
+            self.tooltip = tooltip;
+        }
+        let menu = update_menu(update, notice_active, updates::CURRENT_VERSION);
+        if self.menu.as_ref() != Some(&menu) {
+            tray.set_menu(&menu);
+            self.menu = Some(menu);
+        }
+        let mut action = None;
+        for event in tray.events() {
+            let TrayEvent::Menu(id) = event else {
+                continue;
+            };
+            match id.as_str() {
+                CHECK_ID if action.is_none() => action = Some(TrayAction::CheckUpdate),
+                RESTART_ID if action.is_none() => action = Some(TrayAction::RestartUpdate),
+                QUIT_ID => return Some(TrayAction::Quit),
+                _ => {}
+            }
+        }
+        action
+    }
+}
+
+fn update_menu(state: &UpdateState, notice_active: bool, current: &str) -> TrayMenu {
+    let mut menu = TrayMenu::new();
+    match state {
+        UpdateState::Checking { .. } => {
+            menu = menu.item(TrayItem::new(CHECK_ID, "正在检查更新…").disabled(true));
+        }
+        UpdateState::Downloading { version } => {
+            menu = menu
+                .item(TrayItem::new(CHECK_ID, format!("正在下载更新 v{version}…")).disabled(true));
+        }
+        UpdateState::Applying { version } => {
+            menu = menu
+                .item(TrayItem::new(CHECK_ID, format!("正在更新到 v{version}…")).disabled(true));
+        }
+        UpdateState::Ready { version } => {
+            menu = menu
+                .item(TrayItem::new(CHECK_ID, "检查更新"))
+                .item(TrayItem::new(
+                    RESTART_ID,
+                    format!("重启并更新到 v{version}"),
+                ));
+        }
+        UpdateState::UpToDate { manual: true } if notice_active => {
+            menu = menu
+                .item(TrayItem::new(CHECK_ID, format!("已是最新版本 v{current}")).disabled(true));
+        }
+        UpdateState::Failed { manual: true, .. } if notice_active => {
+            menu = menu.item(TrayItem::new(CHECK_ID, "检查更新失败，点击重试"));
+        }
+        _ => {
+            menu = menu.item(TrayItem::new(CHECK_ID, "检查更新"));
+        }
+    }
+    menu.separator().item(TrayItem::new(QUIT_ID, "退出 rbar"))
+}
+
+fn update_tooltip(state: &UpdateState, notice_active: bool, current: &str) -> String {
+    match state {
+        UpdateState::Downloading { version } => {
+            format!("rbar {current} · 正在下载更新 v{version}")
+        }
+        UpdateState::Ready { version } => {
+            format!("rbar {current} · 已下载 v{version}，点击「重启更新」安装")
+        }
+        UpdateState::Applying { version } => format!("rbar {current} · 正在更新到 v{version}"),
+        UpdateState::UpToDate { manual: true } if notice_active => {
+            format!("rbar {current} · 已是最新版本")
+        }
+        UpdateState::Failed { manual: true, .. } if notice_active => {
+            format!("rbar {current} · 检查更新失败")
+        }
+        _ => format!("rbar {current}"),
     }
 }
 
@@ -114,5 +205,107 @@ mod tests {
         assert_eq!(rgba[3], 0);
         let center = (16 * 32 + 16) * 4;
         assert_eq!(rgba[center + 3], 255);
+    }
+
+    #[test]
+    fn tray_menu_offers_check_and_restart_when_ready() {
+        let menu = update_menu(
+            &UpdateState::Ready {
+                version: "0.3.0".into(),
+            },
+            false,
+            "0.2.0",
+        );
+        let expected = TrayMenu::new()
+            .item(TrayItem::new(CHECK_ID, "检查更新"))
+            .item(TrayItem::new(RESTART_ID, "重启并更新到 v0.3.0"))
+            .separator()
+            .item(TrayItem::new(QUIT_ID, "退出 rbar"));
+        assert_eq!(menu, expected);
+    }
+
+    #[test]
+    fn tray_menu_disables_check_while_busy() {
+        let checking = update_menu(&UpdateState::Checking { manual: true }, false, "0.2.0");
+        let expected = TrayMenu::new()
+            .item(TrayItem::new(CHECK_ID, "正在检查更新…").disabled(true))
+            .separator()
+            .item(TrayItem::new(QUIT_ID, "退出 rbar"));
+        assert_eq!(checking, expected);
+
+        let downloading = update_menu(
+            &UpdateState::Downloading {
+                version: "0.3.0".into(),
+            },
+            false,
+            "0.2.0",
+        );
+        let expected = TrayMenu::new()
+            .item(TrayItem::new(CHECK_ID, "正在下载更新 v0.3.0…").disabled(true))
+            .separator()
+            .item(TrayItem::new(QUIT_ID, "退出 rbar"));
+        assert_eq!(downloading, expected);
+
+        let applying = update_menu(
+            &UpdateState::Applying {
+                version: "0.3.0".into(),
+            },
+            false,
+            "0.2.0",
+        );
+        let expected = TrayMenu::new()
+            .item(TrayItem::new(CHECK_ID, "正在更新到 v0.3.0…").disabled(true))
+            .separator()
+            .item(TrayItem::new(QUIT_ID, "退出 rbar"));
+        assert_eq!(applying, expected);
+    }
+
+    #[test]
+    fn tray_menu_reports_manual_check_result_temporarily() {
+        let up_to_date = update_menu(&UpdateState::UpToDate { manual: true }, true, "0.2.0");
+        let expected = TrayMenu::new()
+            .item(TrayItem::new(CHECK_ID, "已是最新版本 v0.2.0").disabled(true))
+            .separator()
+            .item(TrayItem::new(QUIT_ID, "退出 rbar"));
+        assert_eq!(up_to_date, expected);
+
+        let expired = update_menu(&UpdateState::UpToDate { manual: true }, false, "0.2.0");
+        let expected = TrayMenu::new()
+            .item(TrayItem::new(CHECK_ID, "检查更新"))
+            .separator()
+            .item(TrayItem::new(QUIT_ID, "退出 rbar"));
+        assert_eq!(expired, expected);
+
+        let failed = update_menu(
+            &UpdateState::Failed {
+                message: "offline".into(),
+                manual: true,
+            },
+            true,
+            "0.2.0",
+        );
+        let expected = TrayMenu::new()
+            .item(TrayItem::new(CHECK_ID, "检查更新失败，点击重试"))
+            .separator()
+            .item(TrayItem::new(QUIT_ID, "退出 rbar"));
+        assert_eq!(failed, expected);
+    }
+
+    #[test]
+    fn tray_tooltip_reflects_update_state() {
+        assert_eq!(
+            update_tooltip(&UpdateState::Idle, false, "0.2.0"),
+            "rbar 0.2.0"
+        );
+        assert_eq!(
+            update_tooltip(
+                &UpdateState::Ready {
+                    version: "0.3.0".into()
+                },
+                false,
+                "0.2.0"
+            ),
+            "rbar 0.2.0 · 已下载 v0.3.0，点击「重启更新」安装"
+        );
     }
 }

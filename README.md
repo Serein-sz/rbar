@@ -9,6 +9,7 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 - 顶部栏中央显示本地日期和时间，鼠标悬停时在下方弹出月历和指针式时钟。鼠标移入弹窗时保持显示，可点击左右箭头查看其他月份（点击不抢走当前应用焦点）；移到顶部栏时钟和弹窗之外时关闭。月历根据 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 标记节假日「休」与调休上班「班」。右侧显示 CPU 和 RAM 使用率及最近 30 秒的趋势图。GlazeWM 离线时，rbar 会定期尝试重新连接。
 - 右侧 Magpie 状态点显示本机 [Magpie](https://github.com/yetone/magpie) 网关状态：在线为绿点；配额剩余不高于 20% 时变琥珀色、不高于 10% 时变红并在标签显示最低百分比。点击状态点打开 Magpie 面板；悬停弹出卡片，展示今日用量、缓存配额与重置倒计时、活跃/最近请求，并可打开主窗口、刷新配额或复制网关地址。卡片通过 SSE 订阅新请求并闪烁提示。Magpie 离线时保留最近缓存并显示未连接。
 - Magpie 默认连接 `http://127.0.0.1:3425`，地址读取自 `%USERPROFILE%\.config\magpie\gateway.json`，可用环境变量 `MAGPIE_ADDR` 覆盖；若存在 `local-key` 会自动附带认证。快捷操作调用 `PATH` 中的 `magpie.com`（或 `magpie.exe`），也可用 `MAGPIE_CLI` 指定路径。
+- 后台自动检查 GitHub Release 更新并下载校验。发现新版本时顶栏右侧显示「下载中」，校验通过后变为「重启更新」；托盘菜单提供「检查更新」和「重启并更新到 vX.Y.Z」。点击后优雅退出并应用更新后重启，不会未经确认自动重启。
 - 节假日数据按年缓存在 `%LOCALAPPDATA%\rbar\holiday-cn\`，24 小时内不重复下载；过期或缺失的年份在后台刷新，离线时继续使用已有缓存。HTTP 请求使用 `ureq`，Magpie 实时请求流也通过同一客户端读取。
 - CPU 左侧的「中」或「英」表示前台窗口当前的输入模式。输入法未提供可读状态或使用其他语言布局时显示「—」。
 - rbar 驻留在通知区域（托盘），不在任务栏或 Alt+Tab 中显示。
@@ -21,9 +22,22 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 | --- | --- |
 | `rbar-v版本号-x86_64-pc-windows-msvc-setup.exe` | 为当前用户安装，默认目录为 `%LOCALAPPDATA%\Programs\rbar`。自动创建开始菜单快捷方式并注册 App Paths，可选桌面快捷方式。 |
 | `rbar-v版本号-x86_64-pc-windows-msvc.zip` | 便携版，解压后运行 `rbar.exe`。 |
+| `rbar-v版本号-x86_64-pc-windows-msvc.exe` | 单文件便携版，供自动更新替换使用。 |
 | `SHA256SUMS.txt` | 可使用 PowerShell 的 `Get-FileHash` 核对下载文件。 |
+| `latest.json` | 自动更新清单，包含版本号、下载地址、文件大小和 SHA-256。 |
 
 安装后可以从开始菜单启动，或按 `Win+R` 输入 `rbar`。需要退出时可右击通知区域中的 rbar 图标并选择「退出 rbar」。安装版可从 Windows 设置的应用列表卸载。
+
+### 自动更新
+
+rbar 启动约 45 秒后及之后每 24 小时请求 `https://github.com/Serein-sz/rbar/releases/latest/download/latest.json`。发现更高版本时在后台下载并校验 SHA-256：
+
+- 下载期间顶栏按钮显示「下载中」且不可点击，校验通过后变为可点击的「重启更新」。
+- 托盘菜单可随时手动「检查更新」；更新就绪后显示「重启并更新到 vX.Y.Z」。
+- 安装版会退出后静默运行安装程序更新原目录；便携版会替换当前 `rbar.exe`，替换或启动失败时回滚旧版本。
+- 更新日志写入 `%LOCALAPPDATA%\rbar\update.log`，下载文件保存在 `%LOCALAPPDATA%\rbar\updates\`。
+- 可通过 `RBAR_UPDATE_MANIFEST` 环境变量指向自定义清单地址（仅允许 HTTPS，或本机 `localhost` / `127.0.0.1`）进行本地测试。
+- 更新包通过 HTTPS 下载并校验清单中的 SHA-256；目前发布文件未做代码签名。
 
 ## GlazeWM 配置
 
@@ -46,7 +60,8 @@ rbar 自行预留顶部空间，无需为它额外设置顶部间距。安装程
 src/
 ├── main.rs          # 程序入口：DPI 与窗口参数
 ├── app.rs           # 应用状态及主栏、时钟/Magpie 弹窗的显示协调
-├── tray.rs          # 托盘图标、退出菜单与图标绘制
+├── tray.rs          # 托盘图标、更新菜单与图标绘制
+├── updates.rs       # 更新检查、下载校验、更新助手与静默安装
 ├── platform/        # Windows 平台适配：AppBar、输入法状态
 ├── ui/              # 界面组件：顶部栏、弹窗基类、时钟弹窗、Magpie 弹窗、系统指标
 └── integrations/    # 外部数据：GlazeWM 连接、holiday-cn 缓存、Magpie 状态与 SSE 流
@@ -62,6 +77,6 @@ cargo test --locked
 cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
-安装 Inno Setup 6.7.4 后运行 `.\installer\package.ps1`，可用 `-Compiler` 指定 `ISCC.exe` 路径。生成的安装包和便携 ZIP 位于 `dist\`。
+安装 Inno Setup 6.7.4 后运行 `.\installer\package.ps1`，可用 `-Compiler` 指定 `ISCC.exe` 路径。生成的安装包、便携 ZIP、单文件便携版和 `latest.json` 位于 `dist\`。
 
-推送与 `Cargo.toml` 版本号一致的标签（例如 `v0.1.0`）会触发 [Release 工作流](https://github.com/Serein-sz/rbar/actions/workflows/release.yml)。工作流先检查格式、Clippy 和测试，通过后构建 Windows x64 版本并发布两个安装文件和 SHA-256 校验清单。
+推送与 `Cargo.toml` 版本号一致的标签（例如 `v0.1.0`）会触发 [Release 工作流](https://github.com/Serein-sz/rbar/actions/workflows/release.yml)。工作流先检查格式、Clippy 和测试，通过后构建 Windows x64 版本并发布安装文件、更新清单与 SHA-256 校验清单。

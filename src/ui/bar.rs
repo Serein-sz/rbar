@@ -5,6 +5,7 @@ use crate::integrations::magpie::{self, QuotaLevel, Snapshot};
 use crate::platform::appbar::HEIGHT_DIP;
 use crate::platform::ime::Mode;
 use crate::ui::metrics::Metrics;
+use crate::updates::State as UpdateState;
 use cpui::{
     Color, CursorIcon, Font, FontWeight, IconName, Key, Painter, Rect, Ui, accesskit::Role,
 };
@@ -23,9 +24,12 @@ const OFFLINE: Color = Color::hex(0x666666);
 const HOVER: Color = Color::hex(0x1a1a1a);
 const FLASH: Color = Color::hex(0x193027);
 const FLASH_HOVER: Color = Color::hex(0x234436);
+const BUSY_BG: Color = Color::hex(0x141414);
 
 const MAGPIE_WIDTH: f32 = 88.;
 const MAGPIE_GAP: f32 = 6.;
+const UPDATE_WIDTH: f32 = 88.;
+const UPDATE_GAP: f32 = 6.;
 const METRICS_GAP: f32 = 10.;
 const METRICS_WIDTH: f32 = 153.;
 
@@ -35,6 +39,9 @@ pub struct BarResult {
     pub magpie_hovered: bool,
     pub magpie_anchor: Option<(f32, f32)>,
     pub magpie_clicked: bool,
+    pub update_hovered: bool,
+    pub update_anchor: Option<(f32, f32)>,
+    pub update_clicked: bool,
 }
 
 pub fn render(
@@ -44,6 +51,7 @@ pub fn render(
     input: Mode,
     magpie: &Snapshot,
     magpie_flash: bool,
+    update: &UpdateState,
 ) -> BarResult {
     let width = ui.window_size().0;
     let show_date = width >= 640.;
@@ -56,6 +64,9 @@ pub fn render(
         magpie_hovered: false,
         magpie_anchor: None,
         magpie_clicked: false,
+        update_hovered: false,
+        update_anchor: None,
+        update_clicked: false,
     };
     ui.column().fill().gap(0).bg(BLACK).children(|ui| {
         ui.row().fill().px(12).gap(0).items_center().children(|ui| {
@@ -82,16 +93,29 @@ pub fn render(
                 .justify_end()
                 .children(|ui| {
                     input_badge(ui, input);
-                    let show_magpie = side >= MAGPIE_GAP + MAGPIE_WIDTH + 26.;
-                    let show_metrics =
-                        side >= MAGPIE_GAP + MAGPIE_WIDTH + METRICS_GAP + METRICS_WIDTH + 26.;
+                    let mut used = 26.;
+                    let update_view = update_badge_state(update);
+                    let show_update =
+                        update_view.is_some() && side >= used + UPDATE_GAP + UPDATE_WIDTH;
+                    if show_update {
+                        ui.row().w(UPDATE_GAP);
+                        let (hovered, clicked, anchor) =
+                            update_badge(ui, update_view.expect("checked above"));
+                        result.update_hovered = hovered;
+                        result.update_clicked = clicked;
+                        result.update_anchor = anchor;
+                        used += UPDATE_GAP + UPDATE_WIDTH;
+                    }
+                    let show_magpie = side >= used + MAGPIE_GAP + MAGPIE_WIDTH;
                     if show_magpie {
                         ui.row().w(MAGPIE_GAP);
                         let (hovered, clicked, anchor) = magpie_badge(ui, magpie, magpie_flash);
                         result.magpie_hovered = hovered;
                         result.magpie_clicked = clicked;
                         result.magpie_anchor = anchor;
+                        used += MAGPIE_GAP + MAGPIE_WIDTH;
                     }
+                    let show_metrics = side >= used + METRICS_GAP + METRICS_WIDTH;
                     if show_metrics {
                         ui.row().w(METRICS_GAP);
                         metrics.draw(ui);
@@ -174,6 +198,100 @@ fn badge_state(snapshot: &Snapshot, now: i64) -> (Color, String, Color, String) 
     }
     tooltip.push_str(" · 点击打开面板");
     (dot_color, label, label_color, tooltip)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateAction {
+    Downloading,
+    Ready,
+    Applying,
+}
+
+struct UpdateView {
+    action: UpdateAction,
+    label: &'static str,
+    tooltip: String,
+}
+
+fn update_badge_state(state: &UpdateState) -> Option<UpdateView> {
+    match state {
+        UpdateState::Downloading { version } => Some(UpdateView {
+            action: UpdateAction::Downloading,
+            label: "下载中",
+            tooltip: format!("正在后台下载更新 v{version}…"),
+        }),
+        UpdateState::Ready { version } => Some(UpdateView {
+            action: UpdateAction::Ready,
+            label: "重启更新",
+            tooltip: format!("已下载 v{version}，点击重启并更新"),
+        }),
+        UpdateState::Applying { version } => Some(UpdateView {
+            action: UpdateAction::Applying,
+            label: "更新中",
+            tooltip: format!("正在更新到 v{version}，rbar 将自动重启"),
+        }),
+        _ => None,
+    }
+}
+
+fn update_badge(ui: &mut Ui<'_>, view: UpdateView) -> (bool, bool, Option<(f32, f32)>) {
+    let enabled = view.action == UpdateAction::Ready;
+    let mut canvas = ui
+        .canvas(UPDATE_WIDTH, 26.)
+        .aria_role(Role::Button)
+        .aria_label(&view.tooltip);
+    if enabled {
+        canvas = canvas.keys(&[Key::Space, Key::Enter]);
+    }
+    let response = canvas.paint(|p| {
+        let (w, h) = p.size();
+        let state = p.response();
+        let hovered = enabled && (state.hovered() || state.focus_ring() > 0.);
+        match view.action {
+            UpdateAction::Ready => {
+                p.rounded(
+                    Rect::new(0., 0., w, h),
+                    5.,
+                    if hovered { FLASH_HOVER } else { FLASH },
+                );
+                let font = Font::ui(11.).weight(FontWeight::SEMIBOLD);
+                let icon = 13.;
+                let gap = 4.;
+                let text_w = p.measure(font, view.label);
+                let x = ((w - (icon + gap + text_w)) / 2.).round();
+                p.icon(
+                    IconName::RotateCcw,
+                    Rect::new(x, (h - icon) / 2., icon, icon),
+                    GREEN,
+                );
+                p.text(font, (x + icon + gap, (h - 16.) / 2.), view.label, GREEN);
+            }
+            UpdateAction::Downloading | UpdateAction::Applying => {
+                p.rounded(Rect::new(0., 0., w, h), 5., BUSY_BG);
+                let font = Font::ui(11.).weight(FontWeight::MEDIUM);
+                let icon = 12.;
+                let gap = 5.;
+                let text_w = p.measure(font, view.label);
+                let x = ((w - (icon + gap + text_w)) / 2.).round();
+                p.icon(
+                    IconName::Loader,
+                    Rect::new(x, (h - icon) / 2., icon, icon),
+                    SUBTLE,
+                );
+                p.text(font, (x + icon + gap, (h - 16.) / 2.), view.label, SUBTLE);
+            }
+        }
+    });
+    if enabled && response.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    ui.tooltip(&response, &view.tooltip);
+    let clicked = enabled
+        && (response.clicked()
+            || ui.key_pressed_on(&response, Key::Space)
+            || ui.key_pressed_on(&response, Key::Enter));
+    let rect = response.rect();
+    (response.hovered(), clicked, Some((rect.x, rect.w)))
 }
 
 fn input_badge(ui: &mut Ui<'_>, input: Mode) {
@@ -340,10 +458,14 @@ mod tests {
     struct TestBar {
         desktop: Desktop,
         snapshot: Snapshot,
+        update: UpdateState,
         clicks: Vec<String>,
         magpie_clicks: usize,
         magpie_hovered: bool,
         magpie_anchor: Option<(f32, f32)>,
+        update_clicks: usize,
+        update_hovered: bool,
+        update_anchor: Option<(f32, f32)>,
         metrics: Metrics,
     }
 
@@ -356,6 +478,7 @@ mod tests {
                 Mode::Chinese,
                 &self.snapshot,
                 false,
+                &self.update,
             );
             if let Some(name) = result.selection {
                 self.clicks.push(name);
@@ -365,6 +488,11 @@ mod tests {
             }
             self.magpie_hovered = result.magpie_hovered;
             self.magpie_anchor = result.magpie_anchor;
+            if result.update_clicked {
+                self.update_clicks += 1;
+            }
+            self.update_hovered = result.update_hovered;
+            self.update_anchor = result.update_anchor;
         }
     }
 
@@ -372,10 +500,14 @@ mod tests {
         TestBar {
             desktop,
             snapshot: Snapshot::default(),
+            update: UpdateState::Idle,
             clicks: Vec::new(),
             magpie_clicks: 0,
             magpie_hovered: false,
             magpie_anchor: None,
+            update_clicks: 0,
+            update_hovered: false,
+            update_anchor: None,
             metrics: Metrics::default(),
         }
     }
@@ -427,6 +559,105 @@ mod tests {
         ctx.input.released = true;
         ctx.frame(&mut target, &mut app);
         assert_eq!(app.magpie_clicks, 1);
+    }
+
+    #[test]
+    fn update_button_is_hidden_unless_update_is_active() {
+        let mut app = test_bar(Desktop::default());
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        assert!(app.update_anchor.is_none());
+
+        app.update = UpdateState::Ready {
+            version: "0.3.0".into(),
+        };
+        ctx.frame(&mut target, &mut app);
+        assert!(app.update_anchor.is_some());
+    }
+
+    #[test]
+    fn clicking_ready_update_button_reports_click_once() {
+        let mut app = test_bar(Desktop::default());
+        app.update = UpdateState::Ready {
+            version: "0.3.0".into(),
+        };
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let (x, width) = app.update_anchor.expect("update anchor");
+        assert!(width > 0.);
+        let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
+        ctx.input.pointer = Some(center);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.update_hovered);
+        ctx.input.pressed = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.update_clicks, 1);
+    }
+
+    #[test]
+    fn downloading_update_button_ignores_clicks() {
+        let mut app = test_bar(Desktop::default());
+        app.update = UpdateState::Downloading {
+            version: "0.3.0".into(),
+        };
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let (x, width) = app.update_anchor.expect("update anchor");
+        let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
+        ctx.input.pointer = Some(center);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pressed = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.update_clicks, 0);
+    }
+
+    #[test]
+    fn narrow_bar_keeps_update_button_and_hides_magpie_badge() {
+        let mut app = test_bar(Desktop::default());
+        app.update = UpdateState::Ready {
+            version: "0.3.0".into(),
+        };
+        let mut target = Offscreen::new(500., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        assert!(app.update_anchor.is_some());
+        assert!(app.magpie_anchor.is_none());
+    }
+
+    #[test]
+    fn update_badge_state_maps_update_states() {
+        assert!(update_badge_state(&UpdateState::Idle).is_none());
+        assert!(update_badge_state(&UpdateState::Checking { manual: true }).is_none());
+        assert!(update_badge_state(&UpdateState::UpToDate { manual: true }).is_none());
+
+        let downloading = update_badge_state(&UpdateState::Downloading {
+            version: "0.3.0".into(),
+        })
+        .unwrap();
+        assert_eq!(downloading.action, UpdateAction::Downloading);
+        assert_eq!(downloading.label, "下载中");
+        assert!(downloading.tooltip.contains("v0.3.0"));
+
+        let ready = update_badge_state(&UpdateState::Ready {
+            version: "0.3.0".into(),
+        })
+        .unwrap();
+        assert_eq!(ready.action, UpdateAction::Ready);
+        assert_eq!(ready.label, "重启更新");
+
+        let applying = update_badge_state(&UpdateState::Applying {
+            version: "0.3.0".into(),
+        })
+        .unwrap();
+        assert_eq!(applying.action, UpdateAction::Applying);
+        assert_eq!(applying.label, "更新中");
     }
 
     #[test]

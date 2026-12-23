@@ -1,5 +1,6 @@
 //! 应用状态与主栏、时钟/Magpie 弹窗之间的显示协调。
 
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -9,10 +10,12 @@ use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 use crate::integrations::{glaze, holidays, magpie};
 use crate::platform::{appbar, ime};
-use crate::tray::TrayIcon;
+use crate::tray::{TrayAction, TrayIcon};
 use crate::ui::{bar, clock_popup, magpie_popup, metrics, popup};
+use crate::updates;
 
 const MAGPIE_FLASH: Duration = Duration::from_millis(700);
+const UPDATE_NOTICE: Duration = Duration::from_secs(5);
 
 fn clock_popup_window() -> Window {
     Window::named("clock-popup")
@@ -53,6 +56,9 @@ pub struct Rbar {
     tray: TrayIcon,
     holidays: Option<holidays::Holidays>,
     magpie: Option<magpie::Magpie>,
+    updates: Option<updates::Update>,
+    update_last_state: updates::State,
+    update_notice_until: Option<Instant>,
     bar_width: f32,
     clock_hovered: bool,
     clock_popup_created: bool,
@@ -205,6 +211,10 @@ impl App for Rbar {
             }
             None => false,
         };
+        let update_state = self
+            .updates
+            .get_or_insert_with(|| updates::Update::start(ui.waker()))
+            .snapshot();
         let result = bar::render(
             ui,
             glaze.desktop(),
@@ -212,6 +222,7 @@ impl App for Rbar {
             input.current(),
             &snapshot,
             flash,
+            &update_state,
         );
         if let Some(name) = result.selection {
             glaze.focus(name);
@@ -223,6 +234,11 @@ impl App for Rbar {
             && let Some(magpie) = &self.magpie
         {
             magpie.open_panel();
+        }
+        if result.update_clicked
+            && let Some(update) = &self.updates
+        {
+            update.apply();
         }
         let mut wake = false;
         if self.clock_hovered != result.clock_hovered {
@@ -239,7 +255,42 @@ impl App for Rbar {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
-        if self.tray.quit_requested(app.waker()) {
+        let update = self
+            .updates
+            .get_or_insert_with(|| updates::Update::start(app.waker()));
+        let state = update.snapshot();
+        if *state != self.update_last_state {
+            match &*state {
+                updates::State::UpToDate { manual: true }
+                | updates::State::Failed { manual: true, .. } => {
+                    self.update_notice_until = Some(Instant::now() + UPDATE_NOTICE);
+                    let waker = app.waker().clone();
+                    thread::spawn(move || {
+                        thread::sleep(UPDATE_NOTICE);
+                        waker.wake();
+                    });
+                }
+                _ => self.update_notice_until = None,
+            }
+            self.update_last_state = (*state).clone();
+        }
+        if self
+            .update_notice_until
+            .is_some_and(|until| until <= Instant::now())
+        {
+            self.update_notice_until = None;
+        }
+        let notice_active = self.update_notice_until.is_some();
+        match self.tray.poll(app.waker(), &state, notice_active) {
+            Some(TrayAction::CheckUpdate) => update.check_now(),
+            Some(TrayAction::RestartUpdate) => update.apply(),
+            Some(TrayAction::Quit) => {
+                app.quit();
+                return;
+            }
+            None => {}
+        }
+        if update.should_exit() {
             app.quit();
             return;
         }

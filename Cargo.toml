@@ -10,13 +10,16 @@ publish = false
 cpui = "0.4.3"
 cpui-desktop = "0.4.3"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
+sha2 = "0.10"
 tungstenite = "0.29"
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
