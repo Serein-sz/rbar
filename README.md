@@ -12,6 +12,7 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 - 后台自动检查 GitHub Release 更新并下载校验。发现新版本时顶栏右侧显示「下载中」，校验通过后变为「重启更新」；托盘菜单提供「检查更新」和「重启并更新到 vX.Y.Z」。点击后优雅退出并应用更新后重启，不会未经确认自动重启。
 - 节假日数据按年缓存在 `%LOCALAPPDATA%\rbar\holiday-cn\`，24 小时内不重复下载；过期或缺失的年份在后台刷新，离线时继续使用已有缓存。HTTP 请求使用 `ureq`，Magpie 实时请求流也通过同一客户端读取。
 - CPU 左侧的「中」或「英」表示前台窗口当前的输入模式。输入法未提供可读状态或使用其他语言布局时显示「—」。
+- 顶栏右侧可显示一个 AI 状态徽章，汇总 Claude Code 与 Codex 的运行中会话：`待确认 > 出错 > 运行中 > 空闲`，存在多个会话时附带总数，超过一个会话完成后绿色闪烁提示。悬停查看来源与状态统计，点击弹出按 Claude Code / Codex 分组的会话列表（项目名、模型、状态和最近更新时间）。只展示运行状态，不读取或展示提示词、回复及工具参数。
 - rbar 驻留在通知区域（托盘），不在任务栏或 Alt+Tab 中显示。
 
 ## 安装
@@ -54,17 +55,35 @@ window_rules:
 
 rbar 自行预留顶部空间，无需为它额外设置顶部间距。安装程序不会改写 GlazeWM 配置。
 
+## AI 运行状态（Claude Code / Codex）
+
+rbar 通过 hooks 监测 Claude Code（CLI、桌面端与 IDE 扩展共用用户配置）以及 Codex（CLI 与 Codex 桌面端）的运行中会话。纯 ChatGPT 网页/聊天不提供 hooks，因此不在监测范围内。
+
+在命令提示符或 PowerShell 中运行当前 `rbar.exe` 即可安装或移除 hooks：
+
+```powershell
+rbar.exe --install-agent-hooks
+rbar.exe --remove-agent-hooks
+```
+
+- 安装会合并写入 `%USERPROFILE%\.claude\settings.json`（若设置了 `CLAUDE_CONFIG_DIR` 则使用该目录）和 `%USERPROFILE%\.codex\hooks.json`（若设置了 `CODEX_HOME` 则使用该目录），保留已有设置与 hooks，只在文件已存在时先生成 `.rbar-<时间戳>.bak` 备份。重复执行不会重复添加；rbar 移动路径后重新安装会替换旧的 rbar hook 命令。不会修改 `Codex` 的 `config.toml` 或 `notify`。
+- hooks 调用 `"<rbar.exe 绝对路径>" --agent-hook claude|codex`。若当前会话已启动，需要重启 Claude Code / Codex 后才会加载新 hooks。Codex 还需要在 `/hooks`，或桌面端 `Settings → Hooks / Review hooks` 中信任 rbar hooks（修改配置后需重新信任）。
+- 移除命令只删除 rbar 添加的 handlers，保留其他 hooks 和配置；若 `hooks.json` 仅包含 rbar hooks 则删除该文件。移除时也会立即清空 rbar 的 AI 会话状态。
+- 状态事件与持久化会话位于 `%LOCALAPPDATA%\rbar\agents\`（`events\` 与 `sessions.json`）。hook 助手只提取事件名、会话 ID、当前目录名、模型名等白名单元数据并原子写入本地事件文件，不联网、不监听端口，也不保存提示词、transcript、工具参数或回复内容。
+- 事件映射：`SessionStart` → 空闲，`UserPromptSubmit` → 运行中，`PermissionRequest` 以及需要输入的 `Notification`（`agent_needs_input`、`elicitation_dialog`、`permission_prompt`）→ 待确认，`Stop` → 空闲并触发完成闪烁，`StopFailure` → 出错，`Interrupt` → 空闲，`SessionEnd` → 移除会话。运行中超过 2 小时会退化为空闲，会话超过 24 小时会被清理。
+
 ## 项目结构
 
 ```text
 src/
-├── main.rs          # 程序入口：DPI 与窗口参数
-├── app.rs           # 应用状态及主栏、时钟/Magpie 弹窗的显示协调
+├── main.rs          # 程序入口：AI hook CLI、DPI 与窗口参数
+├── app.rs           # 应用状态及主栏、时钟/Magpie/AI 弹窗的显示协调
+├── agent_hooks.rs   # Claude Code / Codex hooks 安装、移除与事件助手
 ├── tray.rs          # 托盘图标、更新菜单与图标绘制
 ├── updates.rs       # 更新检查、下载校验、更新助手与静默安装
 ├── platform/        # Windows 平台适配：AppBar、输入法状态
-├── ui/              # 界面组件：顶部栏、弹窗基类、时钟弹窗、Magpie 弹窗、系统指标
-└── integrations/    # 外部数据：GlazeWM 连接、holiday-cn 缓存、Magpie 状态与 SSE 流
+├── ui/              # 界面组件：顶部栏、弹窗基类、时钟/Magpie/AI 弹窗、系统指标
+└── integrations/    # 外部数据：AI 会话状态、GlazeWM 连接、holiday-cn 缓存、Magpie 状态与 SSE 流
 ```
 
 ## 开发与打包

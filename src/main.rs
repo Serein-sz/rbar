@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod agent_hooks;
 mod app;
 mod integrations;
 mod platform;
@@ -18,6 +19,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     if let Some(code) = updates::run_helper_if_requested(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = agent_hooks::run_if_requested(&args) {
         std::process::exit(code);
     }
     unsafe {

@@ -1,5 +1,6 @@
 //! 界面组件：顶部栏、弹窗与系统指标。
 
+pub mod agent_popup;
 pub mod bar;
 pub mod clock_popup;
 pub mod magpie_popup;

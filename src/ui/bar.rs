@@ -1,5 +1,6 @@
-//! 顶部栏：工作区、时钟、Magpie 状态与系统指标。
+//! 顶部栏：工作区、时钟、AI / Magpie 状态与系统指标。
 
+use crate::integrations::agents::{self, Status as AgentStatus};
 use crate::integrations::desktop::{Desktop, Workspace};
 use crate::integrations::magpie::{self, QuotaLevel, Snapshot};
 use crate::platform::appbar::HEIGHT_DIP;
@@ -18,6 +19,7 @@ const LIGHT: Color = Color::hex(0xd4d4d4);
 const SUBTLE: Color = Color::hex(0xa1a1a1);
 const LINE: Color = Color::hex(0x292929);
 const GREEN: Color = Color::hex(0x34d399);
+const CYAN: Color = Color::hex(0x4cd9fa);
 const AMBER: Color = Color::hex(0xfbbf24);
 const RED: Color = Color::hex(0xf87171);
 const OFFLINE: Color = Color::hex(0x666666);
@@ -26,6 +28,8 @@ const FLASH: Color = Color::hex(0x193027);
 const FLASH_HOVER: Color = Color::hex(0x234436);
 const BUSY_BG: Color = Color::hex(0x141414);
 
+const AGENT_WIDTH: f32 = 96.;
+const AGENT_GAP: f32 = 6.;
 const MAGPIE_WIDTH: f32 = 88.;
 const MAGPIE_GAP: f32 = 6.;
 const UPDATE_WIDTH: f32 = 88.;
@@ -36,6 +40,9 @@ const METRICS_WIDTH: f32 = 153.;
 pub struct BarResult {
     pub selection: Option<String>,
     pub clock_hovered: bool,
+    pub agent_hovered: bool,
+    pub agent_anchor: Option<(f32, f32)>,
+    pub agent_clicked: bool,
     pub magpie_hovered: bool,
     pub magpie_anchor: Option<(f32, f32)>,
     pub magpie_clicked: bool,
@@ -44,15 +51,26 @@ pub struct BarResult {
     pub update_clicked: bool,
 }
 
+pub struct Badges<'a> {
+    pub agents: &'a agents::Snapshot,
+    pub agent_flash: bool,
+    pub magpie: &'a Snapshot,
+    pub magpie_flash: bool,
+    pub update: &'a UpdateState,
+}
+
 pub fn render(
     ui: &mut Ui<'_>,
     desktop: Option<&Desktop>,
     metrics: &mut Metrics,
     input: Mode,
-    magpie: &Snapshot,
-    magpie_flash: bool,
-    update: &UpdateState,
+    badges: &Badges<'_>,
 ) -> BarResult {
+    let agents = badges.agents;
+    let agent_flash = badges.agent_flash;
+    let magpie = badges.magpie;
+    let magpie_flash = badges.magpie_flash;
+    let update = badges.update;
     let width = ui.window_size().0;
     let show_date = width >= 640.;
     let clock_width = if show_date { 220. } else { 88. };
@@ -61,6 +79,9 @@ pub fn render(
     let mut result = BarResult {
         selection: None,
         clock_hovered: false,
+        agent_hovered: false,
+        agent_anchor: None,
+        agent_clicked: false,
         magpie_hovered: false,
         magpie_anchor: None,
         magpie_clicked: false,
@@ -105,6 +126,17 @@ pub fn render(
                         result.update_clicked = clicked;
                         result.update_anchor = anchor;
                         used += UPDATE_GAP + UPDATE_WIDTH;
+                    }
+                    let agent_view = agent_badge_state(agents);
+                    let show_agent = agent_view.is_some() && side >= used + AGENT_GAP + AGENT_WIDTH;
+                    if show_agent {
+                        ui.row().w(AGENT_GAP);
+                        let (hovered, clicked, anchor) =
+                            agent_badge(ui, agent_view.expect("checked above"), agent_flash);
+                        result.agent_hovered = hovered;
+                        result.agent_clicked = clicked;
+                        result.agent_anchor = anchor;
+                        used += AGENT_GAP + AGENT_WIDTH;
                     }
                     let show_magpie = side >= used + MAGPIE_GAP + MAGPIE_WIDTH;
                     if show_magpie {
@@ -294,6 +326,105 @@ fn update_badge(ui: &mut Ui<'_>, view: UpdateView) -> (bool, bool, Option<(f32, 
     (response.hovered(), clicked, Some((rect.x, rect.w)))
 }
 
+struct AgentView {
+    status: AgentStatus,
+    label: String,
+    dot: Color,
+    text: Color,
+    tooltip: String,
+}
+
+fn agent_badge_state(snapshot: &agents::Snapshot) -> Option<AgentView> {
+    let status = snapshot.aggregate_status()?;
+    let total = snapshot.sessions.len();
+    let mut label = format!("AI {}", status.label());
+    if total > 1 {
+        label.push_str(&format!(" {total}"));
+    }
+    let (dot, text) = match status {
+        AgentStatus::Waiting => (AMBER, AMBER),
+        AgentStatus::Error => (RED, RED),
+        AgentStatus::Working => (CYAN, LIGHT),
+        AgentStatus::Idle => (GREEN, LIGHT),
+    };
+    let mut sources = Vec::new();
+    for source in [agents::Source::Claude, agents::Source::Codex] {
+        let count = snapshot.count_source(source);
+        if count > 0 {
+            sources.push(format!("{} {count}", source.label()));
+        }
+    }
+    let mut states = Vec::new();
+    for state in [
+        AgentStatus::Waiting,
+        AgentStatus::Error,
+        AgentStatus::Working,
+        AgentStatus::Idle,
+    ] {
+        let count = snapshot.count_status(state);
+        if count > 0 {
+            states.push(format!("{} {count}", state.label()));
+        }
+    }
+    let tooltip = format!(
+        "AI 运行状态 · 共 {total} 个会话（{}）· {} · 点击查看列表",
+        sources.join("、"),
+        states.join("，")
+    );
+    Some(AgentView {
+        status,
+        label,
+        dot,
+        text,
+        tooltip,
+    })
+}
+
+fn agent_badge(ui: &mut Ui<'_>, view: AgentView, flash: bool) -> (bool, bool, Option<(f32, f32)>) {
+    let flash = flash && !matches!(view.status, AgentStatus::Waiting | AgentStatus::Error);
+    let response = ui
+        .canvas(AGENT_WIDTH, 26.)
+        .aria_role(Role::Button)
+        .aria_label(&view.tooltip)
+        .keys(&[Key::Space, Key::Enter])
+        .paint(|p| {
+            let (w, h) = p.size();
+            let state = p.response();
+            let hovered = state.hovered() || state.focus_ring() > 0.;
+            let bg = if hovered {
+                if flash { FLASH_HOVER } else { HOVER }
+            } else {
+                FLASH
+            };
+            if hovered || flash {
+                p.rounded(Rect::new(0., 0., w, h), 5., bg);
+            }
+            let dot_size = 8.;
+            let dot_x = 9.;
+            p.rounded(
+                Rect::new(dot_x, (h - dot_size) / 2., dot_size, dot_size),
+                dot_size / 2.,
+                view.dot,
+            );
+            let font = Font::ui(11.).weight(FontWeight::SEMIBOLD);
+            p.text(
+                font,
+                (dot_x + dot_size + 6., (h - 16.) / 2.),
+                &view.label,
+                view.text,
+            );
+        });
+    if response.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    ui.tooltip(&response, &view.tooltip);
+    let clicked = response.clicked()
+        || ui.key_pressed_on(&response, Key::Space)
+        || ui.key_pressed_on(&response, Key::Enter);
+    let rect = response.rect();
+    (response.hovered(), clicked, Some((rect.x, rect.w)))
+}
+
 fn input_badge(ui: &mut Ui<'_>, input: Mode) {
     let (label, fg) = match input {
         Mode::Chinese => ("中", WHITE),
@@ -458,8 +589,13 @@ mod tests {
     struct TestBar {
         desktop: Desktop,
         snapshot: Snapshot,
+        agents: agents::Snapshot,
+        agent_flash: bool,
         update: UpdateState,
         clicks: Vec<String>,
+        agent_clicks: usize,
+        agent_hovered: bool,
+        agent_anchor: Option<(f32, f32)>,
         magpie_clicks: usize,
         magpie_hovered: bool,
         magpie_anchor: Option<(f32, f32)>,
@@ -471,18 +607,28 @@ mod tests {
 
     impl App for TestBar {
         fn ui(&mut self, ui: &mut Ui<'_>) {
+            let badges = Badges {
+                agents: &self.agents,
+                agent_flash: self.agent_flash,
+                magpie: &self.snapshot,
+                magpie_flash: false,
+                update: &self.update,
+            };
             let result = render(
                 ui,
                 Some(&self.desktop),
                 &mut self.metrics,
                 Mode::Chinese,
-                &self.snapshot,
-                false,
-                &self.update,
+                &badges,
             );
             if let Some(name) = result.selection {
                 self.clicks.push(name);
             }
+            if result.agent_clicked {
+                self.agent_clicks += 1;
+            }
+            self.agent_hovered = result.agent_hovered;
+            self.agent_anchor = result.agent_anchor;
             if result.magpie_clicked {
                 self.magpie_clicks += 1;
             }
@@ -500,8 +646,13 @@ mod tests {
         TestBar {
             desktop,
             snapshot: Snapshot::default(),
+            agents: agents::Snapshot::default(),
+            agent_flash: false,
             update: UpdateState::Idle,
             clicks: Vec::new(),
+            agent_clicks: 0,
+            agent_hovered: false,
+            agent_anchor: None,
             magpie_clicks: 0,
             magpie_hovered: false,
             magpie_anchor: None,
@@ -702,5 +853,147 @@ mod tests {
         let state = badge_state(&snapshot, 100);
         assert_eq!(state.0, OFFLINE);
         assert_eq!(state.1, "Magpie");
+    }
+    fn agent_session(
+        source: agents::Source,
+        status: AgentStatus,
+        project: &str,
+    ) -> agents::SessionView {
+        agents::SessionView {
+            source,
+            project: project.into(),
+            model: "test-model".into(),
+            status,
+            updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn agent_badge_hidden_without_sessions_and_aggregates_priority() {
+        assert!(agent_badge_state(&agents::Snapshot::default()).is_none());
+
+        let snapshot = agents::Snapshot {
+            sessions: vec![
+                agent_session(agents::Source::Claude, AgentStatus::Idle, "a"),
+                agent_session(agents::Source::Codex, AgentStatus::Working, "b"),
+            ],
+            completion: 0,
+        };
+        let view = agent_badge_state(&snapshot).unwrap();
+        assert_eq!(view.label, "AI 运行中 2");
+        assert_eq!(view.dot, CYAN);
+        assert!(view.tooltip.contains("Claude Code 1"));
+        assert!(view.tooltip.contains("Codex 1"));
+
+        let snapshot = agents::Snapshot {
+            sessions: vec![
+                agent_session(agents::Source::Claude, AgentStatus::Error, "a"),
+                agent_session(agents::Source::Codex, AgentStatus::Waiting, "b"),
+            ],
+            completion: 0,
+        };
+        let view = agent_badge_state(&snapshot).unwrap();
+        assert_eq!(view.label, "AI 待确认 2");
+        assert_eq!(view.dot, AMBER);
+
+        let snapshot = agents::Snapshot {
+            sessions: vec![agent_session(
+                agents::Source::Claude,
+                AgentStatus::Error,
+                "a",
+            )],
+            completion: 0,
+        };
+        let view = agent_badge_state(&snapshot).unwrap();
+        assert_eq!(view.label, "AI 出错");
+        assert_eq!(view.dot, RED);
+
+        let snapshot = agents::Snapshot {
+            sessions: vec![agent_session(
+                agents::Source::Claude,
+                AgentStatus::Idle,
+                "a",
+            )],
+            completion: 0,
+        };
+        let view = agent_badge_state(&snapshot).unwrap();
+        assert_eq!(view.label, "AI 空闲");
+        assert_eq!(view.dot, GREEN);
+    }
+
+    #[test]
+    fn clicking_agent_badge_reports_hover_anchor_and_click() {
+        let mut app = test_bar(Desktop::default());
+        app.agents = agents::Snapshot {
+            sessions: vec![agent_session(
+                agents::Source::Claude,
+                AgentStatus::Working,
+                "demo",
+            )],
+            completion: 0,
+        };
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let (x, width) = app.agent_anchor.expect("agent anchor");
+        assert!(width > 0.);
+        let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
+        ctx.input.pointer = Some(center);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.agent_hovered);
+        ctx.input.pressed = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.agent_clicks, 1);
+    }
+
+    #[test]
+    fn agent_badge_sits_between_update_and_magpie() {
+        let mut app = test_bar(Desktop::default());
+        app.agents = agents::Snapshot {
+            sessions: vec![agent_session(
+                agents::Source::Codex,
+                AgentStatus::Idle,
+                "demo",
+            )],
+            completion: 0,
+        };
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let (agent_x, agent_w) = app.agent_anchor.unwrap();
+        let (magpie_x, _) = app.magpie_anchor.unwrap();
+        assert!(agent_x + agent_w < magpie_x);
+
+        app.update = UpdateState::Ready {
+            version: "0.3.0".into(),
+        };
+        ctx.frame(&mut target, &mut app);
+        let (update_x, update_w) = app.update_anchor.unwrap();
+        let (agent_x, _) = app.agent_anchor.unwrap();
+        assert!(update_x + update_w < agent_x);
+    }
+
+    #[test]
+    fn narrow_bar_hides_agent_badge_before_update_button() {
+        let mut app = test_bar(Desktop::default());
+        app.agents = agents::Snapshot {
+            sessions: vec![agent_session(
+                agents::Source::Claude,
+                AgentStatus::Idle,
+                "demo",
+            )],
+            completion: 0,
+        };
+        app.update = UpdateState::Ready {
+            version: "0.3.0".into(),
+        };
+        let mut target = Offscreen::new(400., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        assert!(app.update_anchor.is_some());
+        assert!(app.agent_anchor.is_none());
+        assert!(app.magpie_anchor.is_none());
     }
 }
