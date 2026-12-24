@@ -1,17 +1,25 @@
 //! 托盘图标绘制、更新菜单与退出事件。
 
+use std::thread;
+
 use cpui::{Bitmap, Waker};
 use cpui_desktop::{Tray, TrayEvent, TrayItem, TrayMenu};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+};
+use windows::core::PCWSTR;
 
 use crate::updates::{self, State as UpdateState};
 
 const TRAY_ID: &str = "com.rbar.Rbar";
+const VERSION_ID: &str = "version-info";
 const CHECK_ID: &str = "check-update";
 const RESTART_ID: &str = "restart-update";
 const QUIT_ID: &str = "quit";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
+    ShowVersion,
     CheckUpdate,
     RestartUpdate,
     Quit,
@@ -60,6 +68,7 @@ impl TrayIcon {
                 continue;
             };
             match id.as_str() {
+                VERSION_ID if action.is_none() => action = Some(TrayAction::ShowVersion),
                 CHECK_ID if action.is_none() => action = Some(TrayAction::CheckUpdate),
                 RESTART_ID if action.is_none() => action = Some(TrayAction::RestartUpdate),
                 QUIT_ID => return Some(TrayAction::Quit),
@@ -71,7 +80,7 @@ impl TrayIcon {
 }
 
 fn update_menu(state: &UpdateState, notice_active: bool, current: &str) -> TrayMenu {
-    let mut menu = TrayMenu::new();
+    let mut menu = TrayMenu::new().item(TrayItem::new(VERSION_ID, "查看版本信息"));
     match state {
         UpdateState::Checking { .. } => {
             menu = menu.item(TrayItem::new(CHECK_ID, "正在检查更新…").disabled(true));
@@ -104,6 +113,31 @@ fn update_menu(state: &UpdateState, notice_active: bool, current: &str) -> TrayM
         }
     }
     menu.separator().item(TrayItem::new(QUIT_ID, "退出 rbar"))
+}
+
+fn version_info_text(current: &str) -> String {
+    format!("rbar {current}\nGlazeWM 顶部栏\n\n项目地址：https://github.com/Serein-sz/rbar")
+}
+
+/// 在独立线程弹出原生信息框，避免阻塞顶部栏刷新和托盘事件。
+pub fn show_version_info() {
+    let current = updates::CURRENT_VERSION;
+    thread::spawn(move || {
+        let text = wide_string(&version_info_text(current));
+        let caption = wide_string("rbar 版本信息");
+        unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(text.as_ptr()),
+                PCWSTR(caption.as_ptr()),
+                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+            );
+        }
+    });
+}
+
+fn wide_string(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn update_tooltip(state: &UpdateState, notice_active: bool, current: &str) -> String {
@@ -217,6 +251,7 @@ mod tests {
             "0.2.0",
         );
         let expected = TrayMenu::new()
+            .item(TrayItem::new(VERSION_ID, "查看版本信息"))
             .item(TrayItem::new(CHECK_ID, "检查更新"))
             .item(TrayItem::new(RESTART_ID, "重启并更新到 v0.3.0"))
             .separator()
@@ -228,6 +263,7 @@ mod tests {
     fn tray_menu_disables_check_while_busy() {
         let checking = update_menu(&UpdateState::Checking { manual: true }, false, "0.2.0");
         let expected = TrayMenu::new()
+            .item(TrayItem::new(VERSION_ID, "查看版本信息"))
             .item(TrayItem::new(CHECK_ID, "正在检查更新…").disabled(true))
             .separator()
             .item(TrayItem::new(QUIT_ID, "退出 rbar"));
@@ -241,6 +277,7 @@ mod tests {
             "0.2.0",
         );
         let expected = TrayMenu::new()
+            .item(TrayItem::new(VERSION_ID, "查看版本信息"))
             .item(TrayItem::new(CHECK_ID, "正在下载更新 v0.3.0…").disabled(true))
             .separator()
             .item(TrayItem::new(QUIT_ID, "退出 rbar"));
@@ -254,6 +291,7 @@ mod tests {
             "0.2.0",
         );
         let expected = TrayMenu::new()
+            .item(TrayItem::new(VERSION_ID, "查看版本信息"))
             .item(TrayItem::new(CHECK_ID, "正在更新到 v0.3.0…").disabled(true))
             .separator()
             .item(TrayItem::new(QUIT_ID, "退出 rbar"));
@@ -264,6 +302,7 @@ mod tests {
     fn tray_menu_reports_manual_check_result_temporarily() {
         let up_to_date = update_menu(&UpdateState::UpToDate { manual: true }, true, "0.2.0");
         let expected = TrayMenu::new()
+            .item(TrayItem::new(VERSION_ID, "查看版本信息"))
             .item(TrayItem::new(CHECK_ID, "已是最新版本 v0.2.0").disabled(true))
             .separator()
             .item(TrayItem::new(QUIT_ID, "退出 rbar"));
@@ -271,6 +310,7 @@ mod tests {
 
         let expired = update_menu(&UpdateState::UpToDate { manual: true }, false, "0.2.0");
         let expected = TrayMenu::new()
+            .item(TrayItem::new(VERSION_ID, "查看版本信息"))
             .item(TrayItem::new(CHECK_ID, "检查更新"))
             .separator()
             .item(TrayItem::new(QUIT_ID, "退出 rbar"));
@@ -285,10 +325,18 @@ mod tests {
             "0.2.0",
         );
         let expected = TrayMenu::new()
+            .item(TrayItem::new(VERSION_ID, "查看版本信息"))
             .item(TrayItem::new(CHECK_ID, "检查更新失败，点击重试"))
             .separator()
             .item(TrayItem::new(QUIT_ID, "退出 rbar"));
         assert_eq!(failed, expected);
+    }
+
+    #[test]
+    fn version_info_text_includes_version_and_repository() {
+        let text = version_info_text("0.3.0");
+        assert!(text.contains("rbar 0.3.0"));
+        assert!(text.contains("https://github.com/Serein-sz/rbar"));
     }
 
     #[test]

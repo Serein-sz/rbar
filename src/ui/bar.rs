@@ -42,7 +42,6 @@ pub struct BarResult {
     pub clock_hovered: bool,
     pub agent_hovered: bool,
     pub agent_anchor: Option<(f32, f32)>,
-    pub agent_clicked: bool,
     pub magpie_hovered: bool,
     pub magpie_anchor: Option<(f32, f32)>,
     pub magpie_clicked: bool,
@@ -81,7 +80,6 @@ pub fn render(
         clock_hovered: false,
         agent_hovered: false,
         agent_anchor: None,
-        agent_clicked: false,
         magpie_hovered: false,
         magpie_anchor: None,
         magpie_clicked: false,
@@ -131,10 +129,9 @@ pub fn render(
                     let show_agent = agent_view.is_some() && side >= used + AGENT_GAP + AGENT_WIDTH;
                     if show_agent {
                         ui.row().w(AGENT_GAP);
-                        let (hovered, clicked, anchor) =
+                        let (hovered, anchor) =
                             agent_badge(ui, agent_view.expect("checked above"), agent_flash);
                         result.agent_hovered = hovered;
-                        result.agent_clicked = clicked;
                         result.agent_anchor = anchor;
                         used += AGENT_GAP + AGENT_WIDTH;
                     }
@@ -331,7 +328,7 @@ struct AgentView {
     label: String,
     dot: Color,
     text: Color,
-    tooltip: String,
+    description: String,
 }
 
 fn agent_badge_state(snapshot: &agents::Snapshot) -> Option<AgentView> {
@@ -366,8 +363,8 @@ fn agent_badge_state(snapshot: &agents::Snapshot) -> Option<AgentView> {
             states.push(format!("{} {count}", state.label()));
         }
     }
-    let tooltip = format!(
-        "AI 运行状态 · 共 {total} 个会话（{}）· {} · 点击查看列表",
+    let description = format!(
+        "AI 运行状态 · 共 {total} 个会话（{}）· {}",
         sources.join("、"),
         states.join("，")
     );
@@ -376,17 +373,16 @@ fn agent_badge_state(snapshot: &agents::Snapshot) -> Option<AgentView> {
         label,
         dot,
         text,
-        tooltip,
+        description,
     })
 }
 
-fn agent_badge(ui: &mut Ui<'_>, view: AgentView, flash: bool) -> (bool, bool, Option<(f32, f32)>) {
+fn agent_badge(ui: &mut Ui<'_>, view: AgentView, flash: bool) -> (bool, Option<(f32, f32)>) {
     let flash = flash && !matches!(view.status, AgentStatus::Waiting | AgentStatus::Error);
     let response = ui
         .canvas(AGENT_WIDTH, 26.)
-        .aria_role(Role::Button)
-        .aria_label(&view.tooltip)
-        .keys(&[Key::Space, Key::Enter])
+        .aria_role(Role::Group)
+        .aria_label(&view.description)
         .paint(|p| {
             let (w, h) = p.size();
             let state = p.response();
@@ -414,15 +410,8 @@ fn agent_badge(ui: &mut Ui<'_>, view: AgentView, flash: bool) -> (bool, bool, Op
                 view.text,
             );
         });
-    if response.hovered() {
-        ui.set_cursor(CursorIcon::Pointer);
-    }
-    ui.tooltip(&response, &view.tooltip);
-    let clicked = response.clicked()
-        || ui.key_pressed_on(&response, Key::Space)
-        || ui.key_pressed_on(&response, Key::Enter);
     let rect = response.rect();
-    (response.hovered(), clicked, Some((rect.x, rect.w)))
+    (response.hovered(), Some((rect.x, rect.w)))
 }
 
 fn input_badge(ui: &mut Ui<'_>, input: Mode) {
@@ -593,7 +582,6 @@ mod tests {
         agent_flash: bool,
         update: UpdateState,
         clicks: Vec<String>,
-        agent_clicks: usize,
         agent_hovered: bool,
         agent_anchor: Option<(f32, f32)>,
         magpie_clicks: usize,
@@ -624,9 +612,6 @@ mod tests {
             if let Some(name) = result.selection {
                 self.clicks.push(name);
             }
-            if result.agent_clicked {
-                self.agent_clicks += 1;
-            }
             self.agent_hovered = result.agent_hovered;
             self.agent_anchor = result.agent_anchor;
             if result.magpie_clicked {
@@ -650,7 +635,6 @@ mod tests {
             agent_flash: false,
             update: UpdateState::Idle,
             clicks: Vec::new(),
-            agent_clicks: 0,
             agent_hovered: false,
             agent_anchor: None,
             magpie_clicks: 0,
@@ -882,8 +866,8 @@ mod tests {
         let view = agent_badge_state(&snapshot).unwrap();
         assert_eq!(view.label, "AI 运行中 2");
         assert_eq!(view.dot, CYAN);
-        assert!(view.tooltip.contains("Claude Code 1"));
-        assert!(view.tooltip.contains("Codex 1"));
+        assert!(view.description.contains("Claude Code 1"));
+        assert!(view.description.contains("Codex 1"));
 
         let snapshot = agents::Snapshot {
             sessions: vec![
@@ -922,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_agent_badge_reports_hover_anchor_and_click() {
+    fn hovering_agent_badge_reports_hover_and_anchor() {
         let mut app = test_bar(Desktop::default());
         app.agents = agents::Snapshot {
             sessions: vec![agent_session(
@@ -941,11 +925,9 @@ mod tests {
         ctx.input.pointer = Some(center);
         ctx.frame(&mut target, &mut app);
         assert!(app.agent_hovered);
-        ctx.input.pressed = true;
+        ctx.input.pointer = None;
         ctx.frame(&mut target, &mut app);
-        ctx.input.released = true;
-        ctx.frame(&mut target, &mut app);
-        assert_eq!(app.agent_clicks, 1);
+        assert!(!app.agent_hovered);
     }
 
     #[test]

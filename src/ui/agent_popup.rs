@@ -49,7 +49,7 @@ pub fn render(ui: &mut Ui<'_>, snapshot: &Snapshot, now_ms: i64) -> bool {
                     session_list(ui, snapshot, now_ms);
                     divider(ui);
                     ui.row().w_fill().items_center().children(|ui| {
-                        ui.text("点击 AI 徽章、点击外部或按 Esc 关闭")
+                        ui.text("移出 AI 徽章或弹窗后关闭")
                             .text_size(10.)
                             .line_height(14.)
                             .text_color(MUTED);

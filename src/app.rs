@@ -5,16 +5,15 @@ use std::time::{Duration, Instant};
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{App, AppControl, Date, Ui, Window};
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, IsWindowVisible, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowPos,
+    GetSystemMetrics, IsWindowVisible, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowPos,
 };
 
 use crate::integrations::{agents, glaze, holidays, magpie};
 use crate::platform::{appbar, ime};
-use crate::tray::{TrayAction, TrayIcon};
+use crate::tray::{self, TrayAction, TrayIcon};
 use crate::ui::{agent_popup, bar, clock_popup, magpie_popup, metrics, popup};
 use crate::updates;
 
@@ -64,16 +63,6 @@ fn agent_popup_x(bar_width: f32, anchor: Option<(f32, f32)>) -> f32 {
     centered.clamp(4., max).round()
 }
 
-fn key_down(vk: u16) -> bool {
-    unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 }
-}
-
-/// 同时检查按下的最低位，避免 40ms 轮询错过两次采样之间的快速点按。
-fn key_active(vk: u16) -> bool {
-    let state = unsafe { GetAsyncKeyState(i32::from(vk)) } as u16;
-    state & 0x8001 != 0
-}
-
 #[derive(Default)]
 pub struct Rbar {
     glaze: Option<glaze::Glaze>,
@@ -109,11 +98,10 @@ pub struct Rbar {
     agent_hovered: bool,
     agent_anchor: Option<(f32, f32)>,
     agent_popup_created: bool,
-    agent_popup_open: bool,
     agent_popup_visible: bool,
+    agent_popup_hovered: bool,
+    agent_popup_pointer: bool,
     agent_popup_hwnd: Option<isize>,
-    agent_escape_down: bool,
-    agent_lbutton_down: bool,
 }
 
 impl Rbar {
@@ -202,56 +190,32 @@ impl Rbar {
         if let Some(hwnd) = window_hwnd(ui) {
             self.agent_popup_hwnd = Some(hwnd);
         }
-        if !self.agent_popup_open {
-            return;
-        }
-        let escape = key_active(VK_ESCAPE.0);
-        let escape_edge = escape && !self.agent_escape_down;
-        self.agent_escape_down = escape;
-        let lbutton = key_active(VK_LBUTTON.0);
-        let lbutton_edge = lbutton && !self.agent_lbutton_down;
-        self.agent_lbutton_down = lbutton;
-        if escape_edge {
-            self.agent_popup_open = false;
-            ui.waker().wake();
-            return;
-        }
-        if lbutton_edge {
-            let over_popup = self
-                .agent_popup_hwnd
-                .is_some_and(|hwnd| popup::pointer_over(hwnd, agent_popup::WINDOW_SIZE.0));
-            if !over_popup && !self.cursor_in_agent_badge() {
-                self.agent_popup_open = false;
-                ui.waker().wake();
-                return;
-            }
-        }
         let snapshot = self
             .agents
             .as_ref()
             .map(agents::Agents::snapshot)
             .unwrap_or_default();
-        agent_popup::render(ui, &snapshot, agents::unix_now_ms());
-        ui.request_repaint_after(Duration::from_millis(40));
-    }
-
-    fn cursor_in_agent_badge(&self) -> bool {
-        let Some((x, width)) = self.agent_anchor else {
-            return false;
-        };
-        let mut point = POINT::default();
-        if unsafe { GetCursorPos(&mut point) }.is_err() {
-            return false;
+        let hovered =
+            self.agent_popup_visible && agent_popup::render(ui, &snapshot, agents::unix_now_ms());
+        let pointer = self
+            .agent_popup_hwnd
+            .is_some_and(|hwnd| popup::pointer_over(hwnd, agent_popup::WINDOW_SIZE.0));
+        let mut wake = false;
+        if self.agent_popup_hovered != hovered {
+            self.agent_popup_hovered = hovered;
+            wake = true;
         }
-        let physical = unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32;
-        if physical <= 0. || self.bar_width <= 0. {
-            return false;
+        if self.agent_popup_pointer != pointer {
+            self.agent_popup_pointer = pointer;
+            wake = true;
         }
-        let scale = physical / self.bar_width;
-        let left = (x * scale).floor() as i32 - 1;
-        let right = ((x + width) * scale).ceil() as i32 + 1;
-        let bottom = (appbar::HEIGHT_DIP as f32 * scale).ceil() as i32 + 1;
-        point.x >= left && point.x <= right && point.y >= -1 && point.y <= bottom
+        if self.agent_popup_visible && !hovered && pointer {
+            // 指针在弹窗透明边距或顶部过渡带时，移出窗口不会有事件通知，主动轮询。
+            ui.request_repaint_after(Duration::from_millis(40));
+        }
+        if wake {
+            ui.waker().wake();
+        }
     }
 
     fn move_agent_popup(&self, hwnd: isize, x: f32) {
@@ -372,10 +336,6 @@ impl App for Rbar {
         }
         let mut wake = false;
         self.agent_anchor = result.agent_anchor;
-        if result.agent_clicked {
-            self.agent_popup_open = !self.agent_popup_open;
-            wake = true;
-        }
         if let Some(anchor) = result.magpie_anchor {
             self.magpie_anchor = Some(anchor);
         }
@@ -434,6 +394,7 @@ impl App for Rbar {
         }
         let notice_active = self.update_notice_until.is_some();
         match self.tray.poll(app.waker(), &state, notice_active) {
+            Some(TrayAction::ShowVersion) => tray::show_version_info(),
             Some(TrayAction::CheckUpdate) => update.check_now(),
             Some(TrayAction::RestartUpdate) => update.apply(),
             Some(TrayAction::Quit) => {
@@ -454,9 +415,6 @@ impl App for Rbar {
             .agents
             .get_or_insert_with(|| agents::Agents::start(app.waker()))
             .snapshot();
-        if agent_snapshot.sessions.is_empty() {
-            self.agent_popup_open = false;
-        }
         if !self.clock_popup_created {
             self.clock_popup_created = true;
             let x = ((self.bar_width - clock_popup::WINDOW_SIZE.0) / 2.).round();
@@ -473,7 +431,12 @@ impl App for Rbar {
                 magpie_popup::options(x, appbar::HEIGHT_DIP as f32),
             );
         }
-        let show_agent_popup = self.agent_popup_open && !agent_snapshot.sessions.is_empty();
+        let pointer_in_agent = self.agent_popup_visible
+            && self
+                .agent_popup_hwnd
+                .is_some_and(|hwnd| popup::pointer_over(hwnd, agent_popup::WINDOW_SIZE.0));
+        let show_agent_popup = !agent_snapshot.sessions.is_empty()
+            && (self.agent_hovered || self.agent_popup_hovered || pointer_in_agent);
         if show_agent_popup && !self.agent_popup_created {
             self.agent_popup_created = true;
             let x = agent_popup_x(self.bar_width, self.agent_anchor);
@@ -485,14 +448,14 @@ impl App for Rbar {
         if self.agent_popup_visible != show_agent_popup {
             self.agent_popup_visible = show_agent_popup;
             if show_agent_popup {
-                self.agent_escape_down = key_down(VK_ESCAPE.0);
-                self.agent_lbutton_down = key_down(VK_LBUTTON.0);
                 let x = agent_popup_x(self.bar_width, self.agent_anchor);
                 if let Some(hwnd) = self.agent_popup_hwnd {
                     self.move_agent_popup(hwnd, x);
                 }
                 app.show_window(agent_popup_window());
             } else {
+                self.agent_popup_hovered = false;
+                self.agent_popup_pointer = false;
                 app.hide_window(agent_popup_window());
             }
         }
