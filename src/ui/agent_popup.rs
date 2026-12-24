@@ -24,8 +24,8 @@ const CYAN: Color = Color::hex(0x4cd9fa);
 const AMBER: Color = Color::hex(0xfbbf24);
 const RED: Color = Color::hex(0xf87171);
 
-pub fn options(x: f32, y: f32) -> cpui::Options {
-    popup::options("rbar AI 状态", WINDOW_SIZE, x, y)
+pub fn component() -> popup::Popup {
+    popup::Popup::new("agent-popup", "rbar AI 状态", WINDOW_SIZE)
 }
 
 pub fn render(ui: &mut Ui<'_>, snapshot: &Snapshot, now_ms: i64) -> bool {

@@ -1,4 +1,4 @@
-//! 后台检查、下载并应用 GitHub Release 自更新。
+//! 后台检查、下载并应用远端或本机自更新。
 
 use cpui::Waker;
 use semver::Version;
@@ -27,6 +27,7 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/Serein-sz/rbar/releases/latest/download/latest.json";
+const MANIFEST_FILE: &str = "latest.json";
 const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(45);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -122,13 +123,13 @@ struct ApplyTarget {
     install_dir: Option<PathBuf>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct Manifest {
     version: String,
     assets: Assets,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct Assets {
     installer: Option<Asset>,
     portable: Option<Asset>,
@@ -149,6 +150,30 @@ struct Staged {
     sha256: String,
     size: u64,
     target: ApplyTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ManifestSource {
+    Remote { url: String, allow_local_http: bool },
+    Local { manifest_path: PathBuf },
+}
+
+impl ManifestSource {
+    fn allow_local_http(&self) -> bool {
+        matches!(
+            self,
+            Self::Remote {
+                allow_local_http: true,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AssetLocation {
+    Remote,
+    Local(PathBuf),
 }
 
 fn worker(
@@ -244,7 +269,7 @@ fn perform_check(
     manual: bool,
 ) {
     set_state(shared, waker, State::Checking { manual });
-    let manifest = match fetch_manifest(manual) {
+    let (manifest, source) = match fetch_manifest(manual) {
         Ok(manifest) => manifest,
         Err(err) => {
             if manual {
@@ -323,7 +348,7 @@ fn perform_check(
             version: version.clone(),
         },
     );
-    match download_asset(&manifest, &latest, target) {
+    match download_asset(&manifest, &latest, target, &source) {
         Ok(staged) => {
             let version = staged.version.clone();
             *ready = Some(staged);
@@ -346,16 +371,42 @@ fn perform_check(
     }
 }
 
-fn fetch_manifest(manual: bool) -> Result<Manifest, String> {
-    let (url, overridden) = manifest_url();
-    let manifest = fetch_manifest_from(&url, overridden)?;
+fn fetch_manifest(manual: bool) -> Result<(Manifest, ManifestSource), String> {
+    let source = manifest_source()?;
+    let manifest = match &source {
+        ManifestSource::Remote {
+            url,
+            allow_local_http,
+        } => fetch_manifest_from(url, *allow_local_http)?,
+        ManifestSource::Local { manifest_path } => fetch_manifest_from_file(manifest_path)?,
+    };
     if manual {
         log_line(&format!(
             "获取更新清单成功：latest={}",
             manifest.version.trim()
         ));
     }
-    Ok(manifest)
+    Ok((manifest, source))
+}
+
+fn fetch_manifest_from_file(path: &Path) -> Result<Manifest, String> {
+    let metadata = fs::metadata(path).map_err(|err| format!("无法读取本机更新清单：{err}"))?;
+    if !metadata.is_file() {
+        return Err("本机更新清单不是文件".to_owned());
+    }
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err("本机更新清单体积超出限制".to_owned());
+    }
+    let file = File::open(path).map_err(|err| format!("无法读取本机更新清单：{err}"))?;
+    let mut reader = file.take(MAX_MANIFEST_BYTES + 1);
+    let mut text = String::new();
+    reader
+        .read_to_string(&mut text)
+        .map_err(|err| format!("读取本机更新清单失败：{err}"))?;
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("本机更新清单体积超出限制".to_owned());
+    }
+    parse_manifest(&text)
 }
 
 fn fetch_manifest_from(url: &str, allow_local_http: bool) -> Result<Manifest, String> {
@@ -387,14 +438,107 @@ fn fetch_manifest_from(url: &str, allow_local_http: bool) -> Result<Manifest, St
     parse_manifest(&text)
 }
 
-fn manifest_url() -> (String, bool) {
-    if let Ok(url) = std::env::var("RBAR_UPDATE_MANIFEST") {
-        let url = url.trim();
-        if !url.is_empty() {
-            return (url.to_owned(), true);
+fn manifest_source() -> Result<ManifestSource, String> {
+    let dir = std::env::var("RBAR_UPDATE_DIR").ok();
+    let manifest = std::env::var("RBAR_UPDATE_MANIFEST").ok();
+    manifest_source_from(dir.as_deref(), manifest.as_deref())
+}
+
+fn manifest_source_from(
+    dir: Option<&str>,
+    manifest: Option<&str>,
+) -> Result<ManifestSource, String> {
+    if let Some(dir) = dir.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(ManifestSource::Local {
+            manifest_path: Path::new(dir).join(MANIFEST_FILE),
+        });
+    }
+    if let Some(value) = manifest.map(str::trim).filter(|value| !value.is_empty()) {
+        if is_file_url(value) {
+            return Ok(ManifestSource::Local {
+                manifest_path: parse_file_url(value)?,
+            });
+        }
+        if value.contains("://") {
+            return Ok(ManifestSource::Remote {
+                url: value.to_owned(),
+                allow_local_http: true,
+            });
+        }
+        return Ok(ManifestSource::Local {
+            manifest_path: PathBuf::from(value),
+        });
+    }
+    Ok(ManifestSource::Remote {
+        url: DEFAULT_MANIFEST_URL.to_owned(),
+        allow_local_http: false,
+    })
+}
+
+fn is_file_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+}
+
+fn parse_file_url(url: &str) -> Result<PathBuf, String> {
+    let rest = url
+        .get(7..)
+        .ok_or_else(|| format!("无效的 file URL：{url}"))?;
+    let rest = if rest
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
+    {
+        &rest[9..]
+    } else {
+        rest
+    };
+    let decoded = percent_decode(rest)?;
+    if decoded.contains('\0') {
+        return Err(format!("无效的 file URL：{url}"));
+    }
+    let bytes = decoded.as_bytes();
+    let path = if bytes.first() == Some(&b'/') && bytes.get(1..3).is_some_and(is_drive_prefix) {
+        &decoded[1..]
+    } else if is_drive_prefix(bytes) {
+        decoded.as_str()
+    } else {
+        return Err("file URL 必须指向本机绝对路径".to_owned());
+    };
+    Ok(PathBuf::from(path))
+}
+
+fn is_drive_prefix(bytes: &[u8]) -> bool {
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn percent_decode(text: &str) -> Result<String, String> {
+    fn hex_value(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
         }
     }
-    (DEFAULT_MANIFEST_URL.to_owned(), false)
+
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = bytes.get(index + 1).copied().and_then(hex_value);
+            let low = bytes.get(index + 2).copied().and_then(hex_value);
+            let (Some(high), Some(low)) = (high, low) else {
+                return Err("file URL 包含无效的百分号编码".to_owned());
+            };
+            out.push((high << 4) | low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "file URL 编码不是有效的 UTF-8".to_owned())
 }
 
 fn url_allowed(url: &str, allow_local_http: bool) -> bool {
@@ -452,15 +596,16 @@ fn download_asset(
     manifest: &Manifest,
     version: &Version,
     target: ApplyTarget,
+    source: &ManifestSource,
 ) -> Result<Staged, String> {
-    download_asset_to(manifest, version, target, manifest_url().1, &update_dir())
+    download_asset_with(manifest, version, target, source, &update_dir())
 }
 
-fn download_asset_to(
+fn download_asset_with(
     manifest: &Manifest,
     version: &Version,
     target: ApplyTarget,
-    allow_local_http: bool,
+    source: &ManifestSource,
     dir: &Path,
 ) -> Result<Staged, String> {
     let asset = match target.kind {
@@ -468,7 +613,7 @@ fn download_asset_to(
         AssetKind::Portable => manifest.assets.portable.as_ref(),
     }
     .ok_or_else(|| "更新清单缺少当前安装方式对应的文件".to_owned())?;
-    validate_asset(asset, allow_local_http)?;
+    let location = locate_asset(asset, source)?;
     if let Some(size) = asset.size
         && size > MAX_DOWNLOAD_BYTES
     {
@@ -484,64 +629,10 @@ fn download_asset_to(
     let tmp_path = dir.join(format!("{file_name}.part"));
     let _ = fs::remove_file(&tmp_path);
 
-    let result = (|| -> Result<(u64, String), String> {
-        let agent = download_agent();
-        let response = agent
-            .get(&asset.url)
-            .header("Accept", "application/octet-stream")
-            .header("User-Agent", format!("rbar/{CURRENT_VERSION}"))
-            .call()
-            .map_err(|err| format!("下载更新失败：{err}"))?;
-        let status = response.status().as_u16();
-        if status != 200 {
-            return Err(format!("下载更新失败：HTTP {status}"));
-        }
-        let expected_len = response.body().content_length();
-        if let Some(len) = expected_len
-            && len > MAX_DOWNLOAD_BYTES
-        {
-            return Err("更新包体积超出限制".to_owned());
-        }
-        let mut reader = response.into_body().into_reader();
-        let mut file = BufWriter::new(
-            File::create(&tmp_path).map_err(|err| format!("无法创建更新文件：{err}"))?,
-        );
-        let mut hasher = Sha256::new();
-        let mut total = 0u64;
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|err| format!("下载更新中断：{err}"))?;
-            if read == 0 {
-                break;
-            }
-            total += read as u64;
-            if total > MAX_DOWNLOAD_BYTES {
-                return Err("更新包体积超出限制".to_owned());
-            }
-            hasher.update(&buffer[..read]);
-            file.write_all(&buffer[..read])
-                .map_err(|err| format!("写入更新文件失败：{err}"))?;
-        }
-        file.flush()
-            .map_err(|err| format!("写入更新文件失败：{err}"))?;
-        if let Some(expected) = expected_len
-            && expected != total
-        {
-            return Err("更新包下载不完整".to_owned());
-        }
-        if let Some(expected) = asset.size
-            && expected != total
-        {
-            return Err("更新包大小与清单不一致".to_owned());
-        }
-        let digest = hex(&hasher.finalize());
-        if !digest.eq_ignore_ascii_case(&asset.sha256) {
-            return Err("更新包 SHA-256 校验失败".to_owned());
-        }
-        Ok((total, digest))
-    })();
+    let result = match location {
+        AssetLocation::Remote => download_remote_asset(asset, &tmp_path),
+        AssetLocation::Local(path) => copy_local_asset(&path, &tmp_path, asset),
+    };
 
     let (size, digest) = match result {
         Ok(value) => value,
@@ -563,10 +654,140 @@ fn download_asset_to(
     })
 }
 
+fn locate_asset(asset: &Asset, source: &ManifestSource) -> Result<AssetLocation, String> {
+    match source {
+        ManifestSource::Remote { .. } => {
+            validate_asset(asset, source.allow_local_http())?;
+            Ok(AssetLocation::Remote)
+        }
+        ManifestSource::Local { manifest_path } => {
+            validate_asset_hash(asset)?;
+            if is_file_url(&asset.url) {
+                return Ok(AssetLocation::Local(parse_file_url(&asset.url)?));
+            }
+            if asset.url.contains("://") {
+                if !url_allowed(&asset.url, false) {
+                    return Err("更新包地址必须使用 HTTPS 或本机文件路径".to_owned());
+                }
+                return Ok(AssetLocation::Remote);
+            }
+            let path = PathBuf::from(&asset.url);
+            let resolved = if path.is_absolute() {
+                path
+            } else {
+                manifest_dir(manifest_path).join(path)
+            };
+            Ok(AssetLocation::Local(resolved))
+        }
+    }
+}
+
+fn manifest_dir(manifest_path: &Path) -> PathBuf {
+    match manifest_path.parent() {
+        Some(parent) => parent.to_path_buf(),
+        None => PathBuf::from("."),
+    }
+}
+
+fn download_remote_asset(asset: &Asset, tmp_path: &Path) -> Result<(u64, String), String> {
+    let agent = download_agent();
+    let response = agent
+        .get(&asset.url)
+        .header("Accept", "application/octet-stream")
+        .header("User-Agent", format!("rbar/{CURRENT_VERSION}"))
+        .call()
+        .map_err(|err| format!("下载更新失败：{err}"))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("下载更新失败：HTTP {status}"));
+    }
+    let expected_len = response.body().content_length();
+    if let Some(len) = expected_len
+        && len > MAX_DOWNLOAD_BYTES
+    {
+        return Err("更新包体积超出限制".to_owned());
+    }
+    let mut reader = response.into_body().into_reader();
+    write_verified(&mut reader, tmp_path, asset, expected_len)
+}
+
+fn copy_local_asset(
+    source: &Path,
+    tmp_path: &Path,
+    asset: &Asset,
+) -> Result<(u64, String), String> {
+    let metadata = fs::metadata(source)
+        .map_err(|err| format!("无法读取本机更新包 {}：{err}", source.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("本机更新包不是文件：{}", source.display()));
+    }
+    let size = metadata.len();
+    if size > MAX_DOWNLOAD_BYTES {
+        return Err("更新包体积超出限制".to_owned());
+    }
+    if let Some(expected) = asset.size
+        && expected != size
+    {
+        return Err("更新包大小与清单不一致".to_owned());
+    }
+    let mut file = File::open(source)
+        .map_err(|err| format!("无法打开本机更新包 {}：{err}", source.display()))?;
+    write_verified(&mut file, tmp_path, asset, None)
+}
+
+fn write_verified<R: Read>(
+    reader: &mut R,
+    tmp_path: &Path,
+    asset: &Asset,
+    expected_len: Option<u64>,
+) -> Result<(u64, String), String> {
+    let mut file =
+        BufWriter::new(File::create(tmp_path).map_err(|err| format!("无法创建更新文件：{err}"))?);
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|err| format!("读取更新包失败：{err}"))?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > MAX_DOWNLOAD_BYTES {
+            return Err("更新包体积超出限制".to_owned());
+        }
+        hasher.update(&buffer[..read]);
+        file.write_all(&buffer[..read])
+            .map_err(|err| format!("写入更新文件失败：{err}"))?;
+    }
+    file.flush()
+        .map_err(|err| format!("写入更新文件失败：{err}"))?;
+    if let Some(expected) = expected_len
+        && expected != total
+    {
+        return Err("更新包下载不完整".to_owned());
+    }
+    if let Some(expected) = asset.size
+        && expected != total
+    {
+        return Err("更新包大小与清单不一致".to_owned());
+    }
+    let digest = hex(&hasher.finalize());
+    if !digest.eq_ignore_ascii_case(&asset.sha256) {
+        return Err("更新包 SHA-256 校验失败".to_owned());
+    }
+    Ok((total, digest))
+}
+
 fn validate_asset(asset: &Asset, allow_local_http: bool) -> Result<(), String> {
     if !url_allowed(&asset.url, allow_local_http) {
         return Err("更新包地址必须使用 HTTPS".to_owned());
     }
+    validate_asset_hash(asset)
+}
+
+fn validate_asset_hash(asset: &Asset) -> Result<(), String> {
     if asset.sha256.len() != 64 || !asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("更新清单中的 SHA-256 无效".to_owned());
     }
@@ -1174,6 +1395,20 @@ mod tests {
         assert!(parse_helper_args(&args[..2]).is_err());
     }
 
+    fn test_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rbar-update-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hex(&hasher.finalize())
+    }
+
     fn serve_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -1246,7 +1481,11 @@ mod tests {
             install_dir: None,
         };
         let version = parse_version("0.3.0").unwrap();
-        let staged = download_asset_to(&manifest, &version, target, true, &dir).unwrap();
+        let source = ManifestSource::Remote {
+            url: String::new(),
+            allow_local_http: true,
+        };
+        let staged = download_asset_with(&manifest, &version, target, &source, &dir).unwrap();
         handle.join().unwrap();
         assert_eq!(fs::read(&staged.path).unwrap(), payload);
         assert_eq!(staged.sha256, digest);
@@ -1271,11 +1510,287 @@ mod tests {
             target_exe: PathBuf::from(r"C:\apps\rbar.exe"),
             install_dir: Some(PathBuf::from(r"C:\apps")),
         };
-        let err = download_asset_to(&bad_manifest, &version, bad_target, true, &dir).unwrap_err();
+        let err =
+            download_asset_with(&bad_manifest, &version, bad_target, &source, &dir).unwrap_err();
         bad_handle.join().unwrap();
         assert!(err.contains("SHA-256"));
         assert!(!dir.join("rbar-0.3.0-setup.exe").exists());
         assert!(!dir.join("rbar-0.3.0-setup.exe.part").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_local_manifest_sources() {
+        let default = manifest_source_from(None, None).unwrap();
+        assert_eq!(
+            default,
+            ManifestSource::Remote {
+                url: DEFAULT_MANIFEST_URL.into(),
+                allow_local_http: false,
+            }
+        );
+        assert_eq!(
+            manifest_source_from(Some("  D:\\rbar-update  "), Some("https://a.test/x")).unwrap(),
+            ManifestSource::Local {
+                manifest_path: PathBuf::from("D:\\rbar-update").join(MANIFEST_FILE),
+            }
+        );
+        assert_eq!(
+            manifest_source_from(None, Some("  D:\\rbar-update\\latest.json  ")).unwrap(),
+            ManifestSource::Local {
+                manifest_path: PathBuf::from("D:\\rbar-update\\latest.json"),
+            }
+        );
+        assert_eq!(
+            manifest_source_from(None, Some("updates/latest.json")).unwrap(),
+            ManifestSource::Local {
+                manifest_path: PathBuf::from("updates/latest.json"),
+            }
+        );
+        assert_eq!(
+            manifest_source_from(None, Some("file:///D:/rbar-update/latest.json")).unwrap(),
+            ManifestSource::Local {
+                manifest_path: PathBuf::from("D:/rbar-update/latest.json"),
+            }
+        );
+        assert_eq!(
+            manifest_source_from(None, Some("https://example.com/latest.json")).unwrap(),
+            ManifestSource::Remote {
+                url: "https://example.com/latest.json".into(),
+                allow_local_http: true,
+            }
+        );
+        assert_eq!(
+            manifest_source_from(None, Some("http://127.0.0.1:8080/latest.json")).unwrap(),
+            ManifestSource::Remote {
+                url: "http://127.0.0.1:8080/latest.json".into(),
+                allow_local_http: true,
+            }
+        );
+        assert_eq!(
+            manifest_source_from(Some("  "), Some("  ")).unwrap(),
+            default
+        );
+        assert!(manifest_source_from(None, Some("file://server/share/latest.json")).is_err());
+    }
+
+    #[test]
+    fn parses_local_file_urls() {
+        assert_eq!(
+            parse_file_url("file:///D:/rbar%20update/latest.json").unwrap(),
+            PathBuf::from("D:/rbar update/latest.json")
+        );
+        assert_eq!(
+            parse_file_url("FILE://localhost/C:/rbar/latest.json").unwrap(),
+            PathBuf::from("C:/rbar/latest.json")
+        );
+        assert_eq!(
+            parse_file_url("file://D:/rbar/latest.json").unwrap(),
+            PathBuf::from("D:/rbar/latest.json")
+        );
+        assert!(is_file_url("file:///D:/rbar/latest.json"));
+        assert!(parse_file_url("file://server/share/latest.json").is_err());
+        assert!(parse_file_url("file:///D:/bad%ZZ/latest.json").is_err());
+        assert!(parse_file_url("file:///D:/bad%FF/latest.json").is_err());
+        assert!(parse_file_url("file:///relative/latest.json").is_err());
+    }
+
+    #[test]
+    fn fetches_manifest_from_local_file() {
+        let dir = test_dir("local-manifest");
+        let path = dir.join(MANIFEST_FILE);
+        let json = r#"{
+            "version": "v0.4.0",
+            "assets": {
+                "portable": {
+                    "url": "rbar-v0.4.0-x86_64-pc-windows-msvc.exe",
+                    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "size": 12
+                }
+            }
+        }"#;
+        fs::write(&path, json).unwrap();
+        let manifest = fetch_manifest_from_file(&path).unwrap();
+        assert_eq!(manifest.version, "v0.4.0");
+        assert_eq!(
+            manifest.assets.portable.unwrap().url,
+            "rbar-v0.4.0-x86_64-pc-windows-msvc.exe"
+        );
+
+        let err = fetch_manifest_from_file(&dir.join("missing.json")).unwrap_err();
+        assert!(err.contains("无法读取本机更新清单"));
+        fs::write(&path, "not json").unwrap();
+        let err = fetch_manifest_from_file(&path).unwrap_err();
+        assert!(err.contains("更新清单格式错误"));
+        let large = dir.join("large.json");
+        fs::write(&large, vec![b' '; MAX_MANIFEST_BYTES as usize + 1]).unwrap();
+        let err = fetch_manifest_from_file(&large).unwrap_err();
+        assert!(err.contains("体积超出限制"));
+        assert!(fetch_manifest_from_file(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_and_verifies_local_asset() {
+        let root = test_dir("local-asset");
+        let dist = root.join("dist");
+        let payload_dir = dist.join("payloads");
+        fs::create_dir_all(&payload_dir).unwrap();
+        let payload = b"local verified update payload".to_vec();
+        let payload_path = payload_dir.join("rbar-new.exe");
+        fs::write(&payload_path, &payload).unwrap();
+        let digest = sha256_hex(&payload);
+        let version = parse_version("0.4.0").unwrap();
+        let manifest_path = dist.join(MANIFEST_FILE);
+        let source = ManifestSource::Local { manifest_path };
+        let updates = root.join("updates");
+        let target = ApplyTarget {
+            kind: AssetKind::Portable,
+            target_exe: root.join("rbar.exe"),
+            install_dir: None,
+        };
+
+        let relative = Manifest {
+            version: "0.4.0".into(),
+            assets: Assets {
+                installer: None,
+                portable: Some(Asset {
+                    url: "payloads/rbar-new.exe".into(),
+                    sha256: digest.clone(),
+                    size: Some(payload.len() as u64),
+                }),
+            },
+        };
+        let staged =
+            download_asset_with(&relative, &version, target.clone(), &source, &updates).unwrap();
+        assert_eq!(staged.path, updates.join("rbar-0.4.0-rbar.exe"));
+        assert_eq!(fs::read(&staged.path).unwrap(), payload);
+        assert_eq!(staged.sha256, digest);
+        assert_eq!(staged.size, payload.len() as u64);
+        assert!(verify_file(&staged.path, &digest, staged.size).is_ok());
+
+        let absolute = Manifest {
+            assets: Assets {
+                installer: None,
+                portable: Some(Asset {
+                    url: payload_path.to_string_lossy().into_owned(),
+                    sha256: digest.clone(),
+                    size: Some(payload.len() as u64),
+                }),
+            },
+            ..relative.clone()
+        };
+        let staged_abs = download_asset_with(
+            &absolute,
+            &version,
+            target.clone(),
+            &source,
+            &root.join("updates-abs"),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&staged_abs.path).unwrap(), payload);
+
+        let file_url = format!(
+            "file:///{}",
+            payload_path.to_string_lossy().replace('\\', "/")
+        );
+        let from_url = Manifest {
+            assets: Assets {
+                installer: None,
+                portable: Some(Asset {
+                    url: file_url,
+                    sha256: digest.clone(),
+                    size: Some(payload.len() as u64),
+                }),
+            },
+            ..relative.clone()
+        };
+        let staged_url = download_asset_with(
+            &from_url,
+            &version,
+            target.clone(),
+            &source,
+            &root.join("updates-url"),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&staged_url.path).unwrap(), payload);
+
+        let bad_updates = root.join("bad-updates");
+        let bad_hash = Manifest {
+            assets: Assets {
+                installer: None,
+                portable: Some(Asset {
+                    url: "payloads/rbar-new.exe".into(),
+                    sha256: "0".repeat(64),
+                    size: Some(payload.len() as u64),
+                }),
+            },
+            ..relative.clone()
+        };
+        let err = download_asset_with(&bad_hash, &version, target.clone(), &source, &bad_updates)
+            .unwrap_err();
+        assert!(err.contains("SHA-256"));
+        assert!(!bad_updates.join("rbar-0.4.0-rbar.exe").exists());
+        assert!(!bad_updates.join("rbar-0.4.0-rbar.exe.part").exists());
+
+        let wrong_size = Manifest {
+            assets: Assets {
+                installer: None,
+                portable: Some(Asset {
+                    url: "payloads/rbar-new.exe".into(),
+                    sha256: digest.clone(),
+                    size: Some(payload.len() as u64 + 1),
+                }),
+            },
+            ..relative.clone()
+        };
+        let err = download_asset_with(&wrong_size, &version, target.clone(), &source, &bad_updates)
+            .unwrap_err();
+        assert!(err.contains("大小与清单不一致"));
+
+        let missing = Manifest {
+            assets: Assets {
+                installer: None,
+                portable: Some(Asset {
+                    url: "payloads/missing.exe".into(),
+                    sha256: digest.clone(),
+                    size: None,
+                }),
+            },
+            ..relative.clone()
+        };
+        let err = download_asset_with(&missing, &version, target.clone(), &source, &bad_updates)
+            .unwrap_err();
+        assert!(err.contains("无法读取本机更新包"));
+
+        let local_http = Manifest {
+            assets: Assets {
+                installer: None,
+                portable: Some(Asset {
+                    url: "http://127.0.0.1:8080/rbar.exe".into(),
+                    sha256: digest.clone(),
+                    size: None,
+                }),
+            },
+            ..relative.clone()
+        };
+        let err = download_asset_with(&local_http, &version, target.clone(), &source, &bad_updates)
+            .unwrap_err();
+        assert!(err.contains("HTTPS"));
+
+        let remote_source = ManifestSource::Remote {
+            url: DEFAULT_MANIFEST_URL.into(),
+            allow_local_http: false,
+        };
+        assert!(
+            download_asset_with(&relative, &version, target, &remote_source, &bad_updates).is_err()
+        );
+        let staged_asset = relative.assets.portable.as_ref().unwrap();
+        assert!(locate_asset(staged_asset, &remote_source).is_err());
+        assert_eq!(
+            locate_asset(staged_asset, &source).unwrap(),
+            AssetLocation::Local(payload_path)
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

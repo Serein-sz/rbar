@@ -5,4 +5,5 @@ pub mod bar;
 pub mod clock_popup;
 pub mod magpie_popup;
 pub mod metrics;
+pub mod metrics_popup;
 pub mod popup;

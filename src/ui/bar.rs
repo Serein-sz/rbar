@@ -6,6 +6,7 @@ use crate::integrations::magpie::{self, QuotaLevel, Snapshot};
 use crate::platform::appbar::HEIGHT_DIP;
 use crate::platform::ime::Mode;
 use crate::ui::metrics::Metrics;
+use crate::ui::popup::Anchor;
 use crate::updates::State as UpdateState;
 use cpui::{
     Color, CursorIcon, Font, FontWeight, IconName, Key, Painter, Rect, Ui, accesskit::Role,
@@ -40,14 +41,19 @@ const METRICS_WIDTH: f32 = 153.;
 pub struct BarResult {
     pub selection: Option<String>,
     pub clock_hovered: bool,
+    pub clock_anchor: Option<Anchor>,
     pub agent_hovered: bool,
-    pub agent_anchor: Option<(f32, f32)>,
+    pub agent_anchor: Option<Anchor>,
     pub magpie_hovered: bool,
-    pub magpie_anchor: Option<(f32, f32)>,
+    pub magpie_anchor: Option<Anchor>,
     pub magpie_clicked: bool,
     pub update_hovered: bool,
-    pub update_anchor: Option<(f32, f32)>,
+    pub update_anchor: Option<Anchor>,
     pub update_clicked: bool,
+    pub cpu_hovered: bool,
+    pub cpu_anchor: Option<Anchor>,
+    pub ram_hovered: bool,
+    pub ram_anchor: Option<Anchor>,
 }
 
 pub struct Badges<'a> {
@@ -78,6 +84,7 @@ pub fn render(
     let mut result = BarResult {
         selection: None,
         clock_hovered: false,
+        clock_anchor: None,
         agent_hovered: false,
         agent_anchor: None,
         magpie_hovered: false,
@@ -86,6 +93,10 @@ pub fn render(
         update_hovered: false,
         update_anchor: None,
         update_clicked: false,
+        cpu_hovered: false,
+        cpu_anchor: None,
+        ram_hovered: false,
+        ram_anchor: None,
     };
     ui.column().fill().gap(0).bg(BLACK).children(|ui| {
         ui.row().fill().px(12).gap(0).items_center().children(|ui| {
@@ -100,11 +111,11 @@ pub fn render(
                         result.selection = workspaces(ui, desk, side);
                     }
                 });
-            ui.row()
-                .w(clock_width)
-                .gap(0)
-                .center()
-                .children(|ui| result.clock_hovered = clock(ui, show_date));
+            ui.row().w(clock_width).gap(0).center().children(|ui| {
+                let (hovered, anchor) = clock(ui, show_date);
+                result.clock_hovered = hovered;
+                result.clock_anchor = anchor;
+            });
             ui.row()
                 .w(side)
                 .gap(0)
@@ -132,7 +143,7 @@ pub fn render(
                         let (hovered, anchor) =
                             agent_badge(ui, agent_view.expect("checked above"), agent_flash);
                         result.agent_hovered = hovered;
-                        result.agent_anchor = anchor;
+                        result.agent_anchor = Some(anchor);
                         used += AGENT_GAP + AGENT_WIDTH;
                     }
                     let show_magpie = side >= used + MAGPIE_GAP + MAGPIE_WIDTH;
@@ -147,7 +158,11 @@ pub fn render(
                     let show_metrics = side >= used + METRICS_GAP + METRICS_WIDTH;
                     if show_metrics {
                         ui.row().w(METRICS_GAP);
-                        metrics.draw(ui);
+                        let hover = metrics.draw(ui);
+                        result.cpu_hovered = hover.cpu_hovered;
+                        result.cpu_anchor = Some(hover.cpu_anchor);
+                        result.ram_hovered = hover.ram_hovered;
+                        result.ram_anchor = Some(hover.ram_anchor);
                     }
                 });
         });
@@ -156,11 +171,7 @@ pub fn render(
     result
 }
 
-fn magpie_badge(
-    ui: &mut Ui<'_>,
-    snapshot: &Snapshot,
-    flash: bool,
-) -> (bool, bool, Option<(f32, f32)>) {
+fn magpie_badge(ui: &mut Ui<'_>, snapshot: &Snapshot, flash: bool) -> (bool, bool, Option<Anchor>) {
     let (dot_color, label, label_color, tooltip) = badge_state(snapshot, magpie::unix_now());
     let response = ui
         .canvas(MAGPIE_WIDTH, 26.)
@@ -201,7 +212,11 @@ fn magpie_badge(
         || ui.key_pressed_on(&response, Key::Space)
         || ui.key_pressed_on(&response, Key::Enter);
     let rect = response.rect();
-    (response.hovered(), clicked, Some((rect.x, rect.w)))
+    (
+        response.hovered(),
+        clicked,
+        Some(Anchor::new(rect.x, rect.w)),
+    )
 }
 
 fn badge_state(snapshot: &Snapshot, now: i64) -> (Color, String, Color, String) {
@@ -263,7 +278,7 @@ fn update_badge_state(state: &UpdateState) -> Option<UpdateView> {
     }
 }
 
-fn update_badge(ui: &mut Ui<'_>, view: UpdateView) -> (bool, bool, Option<(f32, f32)>) {
+fn update_badge(ui: &mut Ui<'_>, view: UpdateView) -> (bool, bool, Option<Anchor>) {
     let enabled = view.action == UpdateAction::Ready;
     let mut canvas = ui
         .canvas(UPDATE_WIDTH, 26.)
@@ -320,7 +335,11 @@ fn update_badge(ui: &mut Ui<'_>, view: UpdateView) -> (bool, bool, Option<(f32, 
             || ui.key_pressed_on(&response, Key::Space)
             || ui.key_pressed_on(&response, Key::Enter));
     let rect = response.rect();
-    (response.hovered(), clicked, Some((rect.x, rect.w)))
+    (
+        response.hovered(),
+        clicked,
+        Some(Anchor::new(rect.x, rect.w)),
+    )
 }
 
 struct AgentView {
@@ -377,7 +396,7 @@ fn agent_badge_state(snapshot: &agents::Snapshot) -> Option<AgentView> {
     })
 }
 
-fn agent_badge(ui: &mut Ui<'_>, view: AgentView, flash: bool) -> (bool, Option<(f32, f32)>) {
+fn agent_badge(ui: &mut Ui<'_>, view: AgentView, flash: bool) -> (bool, Anchor) {
     let flash = flash && !matches!(view.status, AgentStatus::Waiting | AgentStatus::Error);
     let response = ui
         .canvas(AGENT_WIDTH, 26.)
@@ -411,7 +430,7 @@ fn agent_badge(ui: &mut Ui<'_>, view: AgentView, flash: bool) -> (bool, Option<(
             );
         });
     let rect = response.rect();
-    (response.hovered(), Some((rect.x, rect.w)))
+    (response.hovered(), Anchor::new(rect.x, rect.w))
 }
 
 fn input_badge(ui: &mut Ui<'_>, input: Mode) {
@@ -429,7 +448,7 @@ fn input_badge(ui: &mut Ui<'_>, input: Mode) {
     });
 }
 
-fn clock(ui: &mut Ui<'_>, show_date: bool) -> bool {
+fn clock(ui: &mut Ui<'_>, show_date: bool) -> (bool, Option<Anchor>) {
     let now = unsafe { GetLocalTime() };
     ui.request_repaint_after(Duration::from_millis(1000 - u64::from(now.wMilliseconds)));
     let (_, response) = ui
@@ -462,7 +481,8 @@ fn clock(ui: &mut Ui<'_>, show_date: bool) -> bool {
             .tabular_nums(true)
             .text_color(WHITE);
         });
-    response.hovered()
+    let rect = response.rect();
+    (response.hovered(), Some(Anchor::new(rect.x, rect.w)))
 }
 
 fn workspaces(ui: &mut Ui<'_>, desk: &Desktop, available: f32) -> Option<String> {
@@ -582,14 +602,20 @@ mod tests {
         agent_flash: bool,
         update: UpdateState,
         clicks: Vec<String>,
+        clock_hovered: bool,
+        clock_anchor: Option<Anchor>,
         agent_hovered: bool,
-        agent_anchor: Option<(f32, f32)>,
+        agent_anchor: Option<Anchor>,
         magpie_clicks: usize,
         magpie_hovered: bool,
-        magpie_anchor: Option<(f32, f32)>,
+        magpie_anchor: Option<Anchor>,
         update_clicks: usize,
         update_hovered: bool,
-        update_anchor: Option<(f32, f32)>,
+        update_anchor: Option<Anchor>,
+        cpu_hovered: bool,
+        cpu_anchor: Option<Anchor>,
+        ram_hovered: bool,
+        ram_anchor: Option<Anchor>,
         metrics: Metrics,
     }
 
@@ -612,6 +638,8 @@ mod tests {
             if let Some(name) = result.selection {
                 self.clicks.push(name);
             }
+            self.clock_hovered = result.clock_hovered;
+            self.clock_anchor = result.clock_anchor;
             self.agent_hovered = result.agent_hovered;
             self.agent_anchor = result.agent_anchor;
             if result.magpie_clicked {
@@ -624,6 +652,10 @@ mod tests {
             }
             self.update_hovered = result.update_hovered;
             self.update_anchor = result.update_anchor;
+            self.cpu_hovered = result.cpu_hovered;
+            self.cpu_anchor = result.cpu_anchor;
+            self.ram_hovered = result.ram_hovered;
+            self.ram_anchor = result.ram_anchor;
         }
     }
 
@@ -635,6 +667,8 @@ mod tests {
             agent_flash: false,
             update: UpdateState::Idle,
             clicks: Vec::new(),
+            clock_hovered: false,
+            clock_anchor: None,
             agent_hovered: false,
             agent_anchor: None,
             magpie_clicks: 0,
@@ -643,6 +677,10 @@ mod tests {
             update_clicks: 0,
             update_hovered: false,
             update_anchor: None,
+            cpu_hovered: false,
+            cpu_anchor: None,
+            ram_hovered: false,
+            ram_anchor: None,
             metrics: Metrics::default(),
         }
     }
@@ -683,7 +721,8 @@ mod tests {
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
-        let (x, width) = app.magpie_anchor.expect("badge anchor");
+        let anchor = app.magpie_anchor.expect("badge anchor");
+        let (x, width) = (anchor.x, anchor.width);
         assert!(width > 0.);
         let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
         ctx.input.pointer = Some(center);
@@ -720,7 +759,8 @@ mod tests {
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
-        let (x, width) = app.update_anchor.expect("update anchor");
+        let anchor = app.update_anchor.expect("update anchor");
+        let (x, width) = (anchor.x, anchor.width);
         assert!(width > 0.);
         let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
         ctx.input.pointer = Some(center);
@@ -742,7 +782,8 @@ mod tests {
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
-        let (x, width) = app.update_anchor.expect("update anchor");
+        let anchor = app.update_anchor.expect("update anchor");
+        let (x, width) = (anchor.x, anchor.width);
         let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
         ctx.input.pointer = Some(center);
         ctx.frame(&mut target, &mut app);
@@ -919,7 +960,8 @@ mod tests {
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
-        let (x, width) = app.agent_anchor.expect("agent anchor");
+        let anchor = app.agent_anchor.expect("agent anchor");
+        let (x, width) = (anchor.x, anchor.width);
         assert!(width > 0.);
         let center = (x + width / 2., HEIGHT_DIP as f32 / 2.);
         ctx.input.pointer = Some(center);
@@ -944,17 +986,48 @@ mod tests {
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
-        let (agent_x, agent_w) = app.agent_anchor.unwrap();
-        let (magpie_x, _) = app.magpie_anchor.unwrap();
+        let agent = app.agent_anchor.unwrap();
+        let (agent_x, agent_w) = (agent.x, agent.width);
+        let magpie_x = app.magpie_anchor.unwrap().x;
         assert!(agent_x + agent_w < magpie_x);
 
         app.update = UpdateState::Ready {
             version: "0.3.0".into(),
         };
         ctx.frame(&mut target, &mut app);
-        let (update_x, update_w) = app.update_anchor.unwrap();
-        let (agent_x, _) = app.agent_anchor.unwrap();
+        let update = app.update_anchor.unwrap();
+        let (update_x, update_w) = (update.x, update.width);
+        let agent_x = app.agent_anchor.unwrap().x;
         assert!(update_x + update_w < agent_x);
+    }
+
+    #[test]
+    fn hovering_metrics_cards_reports_hover_and_anchor() {
+        let mut app = test_bar(Desktop::default());
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let cpu = app.cpu_anchor.expect("cpu anchor");
+        let (cpu_x, cpu_w) = (cpu.x, cpu.width);
+        let ram = app.ram_anchor.expect("ram anchor");
+        let (ram_x, ram_w) = (ram.x, ram.width);
+        assert!(cpu_w > 0. && ram_w > 0.);
+        assert!(cpu_x + cpu_w < ram_x);
+
+        ctx.input.pointer = Some((cpu_x + cpu_w / 2., HEIGHT_DIP as f32 / 2.));
+        ctx.frame(&mut target, &mut app);
+        assert!(app.cpu_hovered);
+        assert!(!app.ram_hovered);
+
+        ctx.input.pointer = Some((ram_x + ram_w / 2., HEIGHT_DIP as f32 / 2.));
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.cpu_hovered);
+        assert!(app.ram_hovered);
+
+        ctx.input.pointer = None;
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.cpu_hovered);
+        assert!(!app.ram_hovered);
     }
 
     #[test]

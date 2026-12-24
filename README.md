@@ -6,10 +6,10 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 
 - 点击左侧编号切换工作区。白色高亮表示主屏当前工作区，圆点表示已有窗口。悬停可查看工作区别名与窗口数量。
 - 工作区右侧显示平铺方向和当前窗口标题。使用 GlazeWM 快捷键时，顶部栏同步更新。
-- 顶部栏中央显示本地日期和时间，鼠标悬停时在下方弹出月历和指针式时钟。鼠标移入弹窗时保持显示，可点击左右箭头查看其他月份（点击不抢走当前应用焦点）；移到顶部栏时钟和弹窗之外时关闭。月历根据 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 标记节假日「休」与调休上班「班」。右侧显示 CPU 和 RAM 使用率及最近 30 秒的趋势图。GlazeWM 离线时，rbar 会定期尝试重新连接。
+- 顶部栏中央显示本地日期和时间，鼠标悬停时在下方弹出月历和指针式时钟。鼠标移入弹窗时保持显示，可点击左右箭头查看其他月份（点击不抢走当前应用焦点）；移到顶部栏时钟和弹窗之外时关闭。月历根据 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 标记节假日「休」与调休上班「班」。右侧显示 CPU 和 RAM 使用率及最近 60 秒的趋势图。悬停 CPU 卡片弹出性能详情：实时使用率、处理器型号与频率、物理核心/逻辑处理器与运行时间，以及整体和每个逻辑处理器最近 60 秒的趋势图；悬停 RAM 卡片弹出内存详情：使用量趋势曲线、已用/可用构成条，以及提交内存、缓存、分页缓冲池、非分页缓冲池、进程、线程和句柄统计。移出对应卡片或弹窗后自动关闭。GlazeWM 离线时，rbar 会定期尝试重新连接。
 - 右侧 Magpie 状态点显示本机 [Magpie](https://github.com/yetone/magpie) 网关状态：在线为绿点；配额剩余不高于 20% 时变琥珀色、不高于 10% 时变红并在标签显示最低百分比。点击状态点打开 Magpie 面板；悬停弹出卡片，展示今日用量、缓存配额与重置倒计时、活跃/最近请求，并可打开主窗口、刷新配额或复制网关地址。卡片通过 SSE 订阅新请求并闪烁提示。Magpie 离线时保留最近缓存并显示未连接。
 - Magpie 默认连接 `http://127.0.0.1:3425`，地址读取自 `%USERPROFILE%\.config\magpie\gateway.json`，可用环境变量 `MAGPIE_ADDR` 覆盖；若存在 `local-key` 会自动附带认证。快捷操作调用 `PATH` 中的 `magpie.com`（或 `magpie.exe`），也可用 `MAGPIE_CLI` 指定路径。
-- 后台自动检查 GitHub Release 更新并下载校验。发现新版本时顶栏右侧显示「下载中」，校验通过后变为「重启更新」；托盘菜单提供「查看版本信息」、「检查更新」和「重启并更新到 vX.Y.Z」；点击「查看版本信息」会弹出当前版本与项目地址。点击更新后优雅退出并应用更新后重启，不会未经确认自动重启。
+- 后台自动检查 GitHub Release 或本机更新清单并下载校验。发现新版本时顶栏右侧显示「下载中」，校验通过后变为「重启更新」；托盘菜单提供「查看版本信息」、「检查更新」和「重启并更新到 vX.Y.Z」；点击「查看版本信息」会弹出当前版本与项目地址。点击更新后优雅退出并应用更新后重启，不会未经确认自动重启。本机更新详见[自动更新](#自动更新)。
 - 节假日数据按年缓存在 `%LOCALAPPDATA%\rbar\holiday-cn\`，24 小时内不重复下载；过期或缺失的年份在后台刷新，离线时继续使用已有缓存。HTTP 请求使用 `ureq`，Magpie 实时请求流也通过同一客户端读取。
 - CPU 左侧的「中」或「英」表示前台窗口当前的输入模式。输入法未提供可读状态或使用其他语言布局时显示「—」。
 - 顶栏右侧可显示一个 AI 状态徽章，汇总 Claude Code 与 Codex 的运行中会话：`待确认 > 出错 > 运行中 > 空闲`，存在多个会话时附带总数，超过一个会话完成后绿色闪烁提示。悬停时弹出按 Claude Code / Codex 分组的会话列表（项目名、模型、状态和最近更新时间），移出徽章和弹窗后关闭。只展示运行状态，不读取或展示提示词、回复及工具参数。
@@ -31,14 +31,44 @@ rbar 是一款面向 Windows 和 [GlazeWM](https://github.com/glzr-io/glazewm) �
 
 ### 自动更新
 
-rbar 启动约 45 秒后及之后每 24 小时请求 `https://github.com/Serein-sz/rbar/releases/latest/download/latest.json`。发现更高版本时在后台下载并校验 SHA-256：
+rbar 启动约 45 秒后及之后每 24 小时检查默认清单 `https://github.com/Serein-sz/rbar/releases/latest/download/latest.json`（也可改为本机目录或自定义地址）。发现更高版本时在后台下载并校验 SHA-256：
 
 - 下载期间顶栏按钮显示「下载中」且不可点击，校验通过后变为可点击的「重启更新」。
 - 托盘菜单可随时手动「检查更新」；更新就绪后显示「重启并更新到 vX.Y.Z」。
 - 安装版会退出后静默运行安装程序更新原目录；便携版会替换当前 `rbar.exe`，替换或启动失败时回滚旧版本。
 - 更新日志写入 `%LOCALAPPDATA%\rbar\update.log`，下载文件保存在 `%LOCALAPPDATA%\rbar\updates\`。
-- 可通过 `RBAR_UPDATE_MANIFEST` 环境变量指向自定义清单地址（仅允许 HTTPS，或本机 `localhost` / `127.0.0.1`）进行本地测试。
-- 更新包通过 HTTPS 下载并校验清单中的 SHA-256；目前发布文件未做代码签名。
+- 更新包始终校验清单中的 SHA-256；目前发布文件未做代码签名。
+
+#### 本机更新（不经过 GitHub）
+
+可用环境变量让 rbar 直接从本机读取更新清单和更新包，无需网络或 HTTP 服务：
+
+- `RBAR_UPDATE_DIR`：指定本机更新目录，自动读取其中的 `latest.json`。
+- `RBAR_UPDATE_MANIFEST`：指定本机 `latest.json` 路径、`file:///` 地址，或自定义 HTTPS / 本机 `localhost`、`127.0.0.1` 清单地址；优先使用 `RBAR_UPDATE_DIR`。
+
+本机清单中更新包的 `url` 可写相对清单所在目录的路径、绝对路径（如 `D:\rbar-update\rbar.exe`）、`file:///` 地址或 HTTPS 地址。示例 `D:\rbar-update\latest.json`：
+
+```json
+{
+  "version": "0.3.2",
+  "assets": {
+    "portable": {
+      "url": "rbar-v0.3.2-x86_64-pc-windows-msvc.exe",
+      "sha256": "替换为更新包的 64 位 SHA-256",
+      "size": 12345678
+    }
+  }
+}
+```
+
+开发构建和便携版会替换当前运行的 `rbar.exe`，因此建议先复制到独立目录再测试：
+
+```powershell
+$env:RBAR_UPDATE_DIR = "D:\rbar-update"
+D:\rbar-dev\rbar.exe
+```
+
+清单版本号需高于当前运行程序版本；启动约 45 秒后自动检查，也可通过托盘「检查更新」立即触发。安装目录中的版本需在清单提供 `installer`，便携版或开发构建提供 `portable`。本机模式也允许更新包使用 HTTPS 地址；远端地址必须为 HTTPS，`http://` 仅允许 `localhost` / `127.0.0.1`。
 
 ## GlazeWM 配置
 

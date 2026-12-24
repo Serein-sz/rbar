@@ -34,12 +34,8 @@ const CLOCK_SIZE: f32 = 132.;
 const CELL_WIDTH: f32 = 32.;
 const CELL_HEIGHT: f32 = 34.;
 
-pub fn options(x: f32, y: f32) -> cpui::Options {
-    popup::options("rbar 日历", WINDOW_SIZE, x, y)
-}
-
-pub fn pointer_over(hwnd: isize) -> bool {
-    popup::pointer_over(hwnd, WINDOW_SIZE.0)
+pub fn component() -> popup::Popup {
+    popup::Popup::new("clock-popup", "rbar 日历", WINDOW_SIZE)
 }
 
 fn first_of_month(date: Date) -> Date {
@@ -326,16 +322,20 @@ mod tests {
             right: 1188,
             bottom: 360,
         };
-        let at = |x, y| popup::over_region(POINT { x, y }, rect, WINDOW_SIZE.0);
+        // 时钟悬停区：以弹窗中心 960 为中心、宽 220，即 [850, 1070)。
+        let anchor = popup::Anchor::new(850., 220.);
+        let at = |x, y| popup::over_region_anchored(POINT { x, y }, rect, WINDOW_SIZE.0, anchor);
         // 时钟悬停区底边（约为 y=29）与弹窗顶边之间的过渡带。
         assert!(at(850, 30));
         assert!(at(960, 30));
-        assert!(at(1080, 31));
+        assert!(at(1069, 31));
         assert!(at(850, 32));
         assert!(at(1080, 32));
         assert!(at(960, 359));
         // 弹窗与过渡带之外。
         assert!(!at(960, 23));
+        assert!(!at(849, 30));
+        assert!(!at(1070, 30));
         assert!(!at(700, 30));
         assert!(!at(1200, 30));
         assert!(!at(960, 360));
@@ -346,21 +346,15 @@ mod tests {
             right: 1782,
             bottom: 540,
         };
-        assert!(popup::over_region(
-            POINT { x: 1440, y: 37 },
-            hidpi,
-            WINDOW_SIZE.0
-        ));
-        assert!(!popup::over_region(
-            POINT { x: 1440, y: 35 },
-            hidpi,
-            WINDOW_SIZE.0
-        ));
-        assert!(!popup::over_region(
-            POINT { x: 1050, y: 40 },
-            hidpi,
-            WINDOW_SIZE.0
-        ));
+        let hi = |x, y| popup::over_region_anchored(POINT { x, y }, hidpi, WINDOW_SIZE.0, anchor);
+        assert!(hi(1440, 37));
+        assert!(!hi(1440, 35));
+        assert!(!hi(1050, 40));
+        // 1275 = 850 * 1.5；1605 = 1070 * 1.5。
+        assert!(hi(1275, 40));
+        assert!(!hi(1274, 40));
+        assert!(hi(1604, 40));
+        assert!(!hi(1605, 40));
     }
 
     #[test]

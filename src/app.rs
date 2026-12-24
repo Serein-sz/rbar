@@ -3,67 +3,20 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{App, AppControl, Date, Ui, Window};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, IsWindowVisible, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos,
-};
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 use crate::integrations::{agents, glaze, holidays, magpie};
 use crate::platform::{appbar, ime};
 use crate::tray::{self, TrayAction, TrayIcon};
-use crate::ui::{agent_popup, bar, clock_popup, magpie_popup, metrics, popup};
+use crate::ui::{agent_popup, bar, clock_popup, magpie_popup, metrics, metrics_popup, popup};
 use crate::updates;
 
 const MAGPIE_FLASH: Duration = Duration::from_millis(700);
 const UPDATE_NOTICE: Duration = Duration::from_secs(5);
 const AGENT_FLASH: Duration = Duration::from_millis(900);
 
-fn clock_popup_window() -> Window {
-    Window::named("clock-popup")
-}
-
-fn magpie_popup_window() -> Window {
-    Window::named("magpie-popup")
-}
-
-fn agent_popup_window() -> Window {
-    Window::named("agent-popup")
-}
-
-fn window_hwnd(ui: &Ui<'_>) -> Option<isize> {
-    match ui.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
-        _ => None,
-    }
-}
-
-/// 弹窗水平位置：优先以顶栏 Magpie 状态点为中心，并限制在屏幕范围内。
-fn magpie_popup_x(bar_width: f32, anchor: Option<(f32, f32)>) -> f32 {
-    let (x, width) = anchor.unwrap_or_else(|| {
-        let clock_width = if bar_width >= 640. { 220. } else { 88. };
-        let side = ((bar_width - clock_width) / 2. - 12.).max(0.);
-        let show_metrics = side >= 283.;
-        let content = 26. + 6. + 88. + if show_metrics { 10. + 153. } else { 0. };
-        let badge_x = bar_width - 12. - content + 26. + 6.;
-        (badge_x, 88.)
-    });
-    let centered = x + width / 2. - magpie_popup::WINDOW_SIZE.0 / 2.;
-    let max = (bar_width - magpie_popup::WINDOW_SIZE.0 - 4.).max(4.);
-    centered.clamp(4., max).round()
-}
-
-/// 弹窗水平位置：优先以顶栏 AI 徽章为中心，并限制在屏幕范围内。
-fn agent_popup_x(bar_width: f32, anchor: Option<(f32, f32)>) -> f32 {
-    let (x, width) = anchor.unwrap_or((bar_width - 12. - 96., 96.));
-    let centered = x + width / 2. - agent_popup::WINDOW_SIZE.0 / 2.;
-    let max = (bar_width - agent_popup::WINDOW_SIZE.0 - 4.).max(4.);
-    centered.clamp(4., max).round()
-}
-
-#[derive(Default)]
 pub struct Rbar {
     glaze: Option<glaze::Glaze>,
     bar: Option<appbar::AppBar>,
@@ -74,84 +27,81 @@ pub struct Rbar {
     magpie: Option<magpie::Magpie>,
     updates: Option<updates::Update>,
     update_last_state: updates::State,
+    update_hovered: bool,
     update_notice_until: Option<Instant>,
     bar_width: f32,
     clock_hovered: bool,
-    clock_popup_created: bool,
-    clock_popup_visible: bool,
-    clock_popup_hovered: bool,
-    clock_popup_pointer: bool,
-    clock_popup_hwnd: Option<isize>,
+    clock_popup: popup::Popup,
     calendar_month: Option<Date>,
     magpie_hovered: bool,
-    magpie_anchor: Option<(f32, f32)>,
-    magpie_popup_created: bool,
-    magpie_popup_visible: bool,
-    magpie_popup_hovered: bool,
-    magpie_popup_pointer: bool,
-    magpie_popup_hwnd: Option<isize>,
+    magpie_popup: popup::Popup,
     magpie_activity_seen: u64,
     magpie_flash_until: Option<Instant>,
     agents: Option<agents::Agents>,
     agent_completion_seen: u64,
     agent_flash_until: Option<Instant>,
     agent_hovered: bool,
-    agent_anchor: Option<(f32, f32)>,
-    agent_popup_created: bool,
-    agent_popup_visible: bool,
-    agent_popup_hovered: bool,
-    agent_popup_pointer: bool,
-    agent_popup_hwnd: Option<isize>,
+    agent_popup: popup::Popup,
+    cpu_hovered: bool,
+    cpu_popup: popup::Popup,
+    ram_hovered: bool,
+    ram_popup: popup::Popup,
 }
 
 impl Rbar {
     pub fn new(bar_width: f32) -> Self {
         Self {
+            glaze: None,
+            bar: None,
+            metrics: metrics::Metrics::default(),
+            input: None,
+            tray: TrayIcon::default(),
+            holidays: None,
+            magpie: None,
+            updates: None,
+            update_last_state: updates::State::default(),
+            update_hovered: false,
+            update_notice_until: None,
             bar_width,
-            ..Self::default()
+            clock_hovered: false,
+            clock_popup: clock_popup::component(),
+            calendar_month: None,
+            magpie_hovered: false,
+            magpie_popup: magpie_popup::component(),
+            magpie_activity_seen: 0,
+            magpie_flash_until: None,
+            agents: None,
+            agent_completion_seen: 0,
+            agent_flash_until: None,
+            agent_hovered: false,
+            agent_popup: agent_popup::component(),
+            cpu_hovered: false,
+            cpu_popup: metrics_popup::cpu_component(),
+            ram_hovered: false,
+            ram_popup: metrics_popup::ram_component(),
         }
     }
 
     fn clock_popup_ui(&mut self, ui: &mut Ui<'_>) {
-        if let Some(hwnd) = window_hwnd(ui) {
-            self.clock_popup_hwnd = Some(hwnd);
-        }
+        self.clock_popup.attach(ui);
         let holidays = self
             .holidays
             .as_ref()
             .map(holidays::Holidays::snapshot)
             .unwrap_or_default();
-        let hovered = self.clock_popup_visible
+        let hovered = self.clock_popup.visible()
             && clock_popup::render(ui, &holidays, &mut self.calendar_month);
-        let pointer = self.clock_popup_hwnd.is_some_and(clock_popup::pointer_over);
-        let mut wake = false;
-        if self.clock_popup_hovered != hovered {
-            self.clock_popup_hovered = hovered;
-            wake = true;
-        }
-        if self.clock_popup_pointer != pointer {
-            self.clock_popup_pointer = pointer;
-            wake = true;
-        }
-        if self.clock_popup_visible && !hovered && pointer {
-            // 指针在弹窗透明边距或顶部过渡带时，移出窗口不会有事件通知，主动轮询。
-            ui.request_repaint_after(Duration::from_millis(40));
-        }
-        if wake {
-            ui.waker().wake();
-        }
+        self.clock_popup.sync_hover(ui, hovered);
     }
 
     fn magpie_popup_ui(&mut self, ui: &mut Ui<'_>) {
-        if let Some(hwnd) = window_hwnd(ui) {
-            self.magpie_popup_hwnd = Some(hwnd);
-        }
+        self.magpie_popup.attach(ui);
         let snapshot = self
             .magpie
             .as_ref()
             .map(magpie::Magpie::snapshot)
             .unwrap_or_default();
-        let rendered = if self.magpie_popup_visible {
+        let rendered = if self.magpie_popup.visible() {
             magpie_popup::render(ui, &snapshot)
         } else {
             magpie_popup::Rendered::default()
@@ -165,95 +115,63 @@ impl Rbar {
                 magpie_popup::Action::Refresh => magpie.refresh_quotas(),
             }
         }
-        let hovered = self.magpie_popup_visible && rendered.hovered;
-        let pointer = self
-            .magpie_popup_hwnd
-            .is_some_and(|hwnd| popup::pointer_over(hwnd, magpie_popup::WINDOW_SIZE.0));
-        let mut wake = false;
-        if self.magpie_popup_hovered != hovered {
-            self.magpie_popup_hovered = hovered;
-            wake = true;
-        }
-        if self.magpie_popup_pointer != pointer {
-            self.magpie_popup_pointer = pointer;
-            wake = true;
-        }
-        if self.magpie_popup_visible && !hovered && pointer {
-            ui.request_repaint_after(Duration::from_millis(40));
-        }
-        if wake {
-            ui.waker().wake();
-        }
+        let hovered = self.magpie_popup.visible() && rendered.hovered;
+        self.magpie_popup.sync_hover(ui, hovered);
     }
 
     fn agent_popup_ui(&mut self, ui: &mut Ui<'_>) {
-        if let Some(hwnd) = window_hwnd(ui) {
-            self.agent_popup_hwnd = Some(hwnd);
-        }
+        self.agent_popup.attach(ui);
         let snapshot = self
             .agents
             .as_ref()
             .map(agents::Agents::snapshot)
             .unwrap_or_default();
         let hovered =
-            self.agent_popup_visible && agent_popup::render(ui, &snapshot, agents::unix_now_ms());
-        let pointer = self
-            .agent_popup_hwnd
-            .is_some_and(|hwnd| popup::pointer_over(hwnd, agent_popup::WINDOW_SIZE.0));
-        let mut wake = false;
-        if self.agent_popup_hovered != hovered {
-            self.agent_popup_hovered = hovered;
-            wake = true;
-        }
-        if self.agent_popup_pointer != pointer {
-            self.agent_popup_pointer = pointer;
-            wake = true;
-        }
-        if self.agent_popup_visible && !hovered && pointer {
-            // 指针在弹窗透明边距或顶部过渡带时，移出窗口不会有事件通知，主动轮询。
-            ui.request_repaint_after(Duration::from_millis(40));
-        }
-        if wake {
-            ui.waker().wake();
-        }
+            self.agent_popup.visible() && agent_popup::render(ui, &snapshot, agents::unix_now_ms());
+        self.agent_popup.sync_hover(ui, hovered);
     }
 
-    fn move_agent_popup(&self, hwnd: isize, x: f32) {
-        let physical = unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32;
-        if physical <= 0. || self.bar_width <= 0. {
-            return;
+    fn cpu_popup_ui(&mut self, ui: &mut Ui<'_>) {
+        self.cpu_popup.attach(ui);
+        let mut hovered = false;
+        if self.cpu_popup.visible() {
+            let delay = self.metrics.refresh();
+            hovered = metrics_popup::render_cpu(ui, &self.metrics);
+            ui.request_repaint_after(delay);
         }
-        let scale = physical / self.bar_width;
-        let px = (x * scale).round() as i32;
-        let py = (appbar::HEIGHT_DIP as f32 * scale).round() as i32;
-        unsafe {
-            let _ = SetWindowPos(
-                HWND(hwnd as *mut _),
-                None,
-                px,
-                py,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+        self.cpu_popup.sync_hover(ui, hovered);
+    }
+
+    fn ram_popup_ui(&mut self, ui: &mut Ui<'_>) {
+        self.ram_popup.attach(ui);
+        let mut hovered = false;
+        if self.ram_popup.visible() {
+            let delay = self.metrics.refresh();
+            hovered = metrics_popup::render_ram(ui, &self.metrics);
+            ui.request_repaint_after(delay);
         }
+        self.ram_popup.sync_hover(ui, hovered);
     }
 }
 
 impl App for Rbar {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if ui.window() != Window::MAIN {
-            if ui.window() == clock_popup_window() {
+            if ui.window() == self.clock_popup.window() {
                 self.clock_popup_ui(ui);
-            } else if ui.window() == magpie_popup_window() {
+            } else if ui.window() == self.magpie_popup.window() {
                 self.magpie_popup_ui(ui);
-            } else if ui.window() == agent_popup_window() {
+            } else if ui.window() == self.agent_popup.window() {
                 self.agent_popup_ui(ui);
+            } else if ui.window() == self.cpu_popup.window() {
+                self.cpu_popup_ui(ui);
+            } else if ui.window() == self.ram_popup.window() {
+                self.ram_popup_ui(ui);
             }
             return;
         }
         if self.bar.is_none()
-            && let Some(raw) = window_hwnd(ui)
+            && let Some(raw) = popup::window_hwnd(ui)
         {
             let hwnd = HWND(raw as *mut _);
             // cpui 在首次显示前可能多次调用 ui，winit 显示窗口时还会重设样式。
@@ -335,9 +253,20 @@ impl App for Rbar {
             glaze.focus(name);
         }
         let mut wake = false;
-        self.agent_anchor = result.agent_anchor;
+        if let Some(anchor) = result.clock_anchor {
+            self.clock_popup.set_anchor(anchor);
+        }
+        if let Some(anchor) = result.agent_anchor {
+            self.agent_popup.set_anchor(anchor);
+        }
         if let Some(anchor) = result.magpie_anchor {
-            self.magpie_anchor = Some(anchor);
+            self.magpie_popup.set_anchor(anchor);
+        }
+        if let Some(anchor) = result.cpu_anchor {
+            self.cpu_popup.set_anchor(anchor);
+        }
+        if let Some(anchor) = result.ram_anchor {
+            self.ram_popup.set_anchor(anchor);
         }
         if result.magpie_clicked
             && let Some(magpie) = &self.magpie
@@ -359,6 +288,18 @@ impl App for Rbar {
         }
         if self.magpie_hovered != result.magpie_hovered {
             self.magpie_hovered = result.magpie_hovered;
+            wake = true;
+        }
+        if self.update_hovered != result.update_hovered {
+            self.update_hovered = result.update_hovered;
+            wake = true;
+        }
+        if self.cpu_hovered != result.cpu_hovered {
+            self.cpu_hovered = result.cpu_hovered;
+            wake = true;
+        }
+        if self.ram_hovered != result.ram_hovered {
+            self.ram_hovered = result.ram_hovered;
             wake = true;
         }
         if wake {
@@ -415,80 +356,38 @@ impl App for Rbar {
             .agents
             .get_or_insert_with(|| agents::Agents::start(app.waker()))
             .snapshot();
-        if !self.clock_popup_created {
-            self.clock_popup_created = true;
-            let x = ((self.bar_width - clock_popup::WINDOW_SIZE.0) / 2.).round();
-            app.open_window(
-                clock_popup_window(),
-                clock_popup::options(x, appbar::HEIGHT_DIP as f32),
-            );
-        }
-        if !self.magpie_popup_created {
-            self.magpie_popup_created = true;
-            let x = magpie_popup_x(self.bar_width, self.magpie_anchor);
-            app.open_window(
-                magpie_popup_window(),
-                magpie_popup::options(x, appbar::HEIGHT_DIP as f32),
-            );
-        }
-        let pointer_in_agent = self.agent_popup_visible
-            && self
-                .agent_popup_hwnd
-                .is_some_and(|hwnd| popup::pointer_over(hwnd, agent_popup::WINDOW_SIZE.0));
         let show_agent_popup = !agent_snapshot.sessions.is_empty()
-            && (self.agent_hovered || self.agent_popup_hovered || pointer_in_agent);
-        if show_agent_popup && !self.agent_popup_created {
-            self.agent_popup_created = true;
-            let x = agent_popup_x(self.bar_width, self.agent_anchor);
-            app.open_window(
-                agent_popup_window(),
-                agent_popup::options(x, appbar::HEIGHT_DIP as f32),
-            );
+            && (self.agent_hovered
+                || self.agent_popup.hovered()
+                || self.agent_popup.pointer_over());
+        self.agent_popup
+            .set_visible(app, self.bar_width, show_agent_popup);
+        let other_bar_hover =
+            self.clock_hovered || self.magpie_hovered || self.agent_hovered || self.update_hovered;
+        let show_cpu_popup = self.cpu_hovered
+            || (!self.ram_hovered
+                && !other_bar_hover
+                && (self.cpu_popup.hovered() || self.cpu_popup.pointer_over()));
+        self.cpu_popup
+            .set_visible(app, self.bar_width, show_cpu_popup);
+        let show_ram_popup = self.ram_hovered
+            || (!self.cpu_hovered
+                && !other_bar_hover
+                && (self.ram_popup.hovered() || self.ram_popup.pointer_over()));
+        self.ram_popup
+            .set_visible(app, self.bar_width, show_ram_popup);
+        let keep_clock =
+            self.clock_hovered || self.clock_popup.hovered() || self.clock_popup.pointer_over();
+        let clock_was_visible = self.clock_popup.visible();
+        if clock_was_visible != keep_clock {
+            self.calendar_month = None;
         }
-        if self.agent_popup_visible != show_agent_popup {
-            self.agent_popup_visible = show_agent_popup;
-            if show_agent_popup {
-                let x = agent_popup_x(self.bar_width, self.agent_anchor);
-                if let Some(hwnd) = self.agent_popup_hwnd {
-                    self.move_agent_popup(hwnd, x);
-                }
-                app.show_window(agent_popup_window());
-            } else {
-                self.agent_popup_hovered = false;
-                self.agent_popup_pointer = false;
-                app.hide_window(agent_popup_window());
-            }
-        }
-        let pointer_in_clock = self.clock_popup_visible
-            && self.clock_popup_hwnd.is_some_and(clock_popup::pointer_over);
-        let keep_clock = self.clock_hovered || self.clock_popup_hovered || pointer_in_clock;
-        if self.clock_popup_visible != keep_clock {
-            self.clock_popup_visible = keep_clock;
-            if keep_clock {
-                self.calendar_month = None;
-                app.show_window(clock_popup_window());
-            } else {
-                self.clock_popup_hovered = false;
-                self.clock_popup_pointer = false;
-                self.calendar_month = None;
-                app.hide_window(clock_popup_window());
-            }
-        }
-        let pointer_in_magpie = self.magpie_popup_visible
-            && self
-                .magpie_popup_hwnd
-                .is_some_and(|hwnd| popup::pointer_over(hwnd, magpie_popup::WINDOW_SIZE.0));
-        let keep_magpie = self.magpie_hovered || self.magpie_popup_hovered || pointer_in_magpie;
-        if self.magpie_popup_visible != keep_magpie {
-            self.magpie_popup_visible = keep_magpie;
-            if keep_magpie {
-                app.show_window(magpie_popup_window());
-            } else {
-                self.magpie_popup_hovered = false;
-                self.magpie_popup_pointer = false;
-                app.hide_window(magpie_popup_window());
-            }
-        }
+        self.clock_popup
+            .set_visible(app, self.bar_width, keep_clock);
+        let keep_magpie =
+            self.magpie_hovered || self.magpie_popup.hovered() || self.magpie_popup.pointer_over();
+        self.magpie_popup
+            .set_visible(app, self.bar_width, keep_magpie);
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {

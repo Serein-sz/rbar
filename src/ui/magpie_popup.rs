@@ -40,8 +40,8 @@ pub struct Rendered {
     pub action: Option<Action>,
 }
 
-pub fn options(x: f32, y: f32) -> cpui::Options {
-    popup::options("rbar Magpie", WINDOW_SIZE, x, y)
+pub fn component() -> popup::Popup {
+    popup::Popup::new("magpie-popup", "rbar Magpie", WINDOW_SIZE)
 }
 
 pub fn render(ui: &mut Ui<'_>, snapshot: &Snapshot) -> Rendered {
