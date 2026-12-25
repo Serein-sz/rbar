@@ -7,3 +7,4 @@ pub mod magpie_popup;
 pub mod metrics;
 pub mod metrics_popup;
 pub mod popup;
+pub mod start_popup;

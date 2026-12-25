@@ -7,15 +7,19 @@ use cpui::{App, AppControl, Date, Ui, Window};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
-use crate::integrations::{agents, glaze, holidays, magpie};
+use crate::integrations::{agents, glaze, holidays, magpie, start};
 use crate::platform::{appbar, ime};
 use crate::tray::{self, TrayAction, TrayIcon};
-use crate::ui::{agent_popup, bar, clock_popup, magpie_popup, metrics, metrics_popup, popup};
+use crate::ui::{
+    agent_popup, bar, clock_popup, magpie_popup, metrics, metrics_popup, popup, start_popup,
+};
 use crate::updates;
 
 const MAGPIE_FLASH: Duration = Duration::from_millis(700);
 const UPDATE_NOTICE: Duration = Duration::from_secs(5);
 const AGENT_FLASH: Duration = Duration::from_millis(900);
+/// 悬停开始按钮后弹出快速操作卡片前的停留时间。
+const START_HOVER_DELAY: Duration = Duration::from_millis(150);
 
 pub struct Rbar {
     glaze: Option<glaze::Glaze>,
@@ -46,6 +50,17 @@ pub struct Rbar {
     cpu_popup: popup::Popup,
     ram_hovered: bool,
     ram_popup: popup::Popup,
+    start: Option<start::Start>,
+    start_hovered: bool,
+    start_anchor: Option<popup::Anchor>,
+    start_hover_since: Option<Instant>,
+    start_hover_suppressed: bool,
+    start_hover_popup: popup::Popup,
+    start_panel_open: bool,
+    start_panel_popup: popup::Popup,
+    start_panel_left_down: bool,
+    start_panel_right_down: bool,
+    start_power_pending: Option<(start::QuickAction, Instant)>,
 }
 
 impl Rbar {
@@ -79,6 +94,17 @@ impl Rbar {
             cpu_popup: metrics_popup::cpu_component(),
             ram_hovered: false,
             ram_popup: metrics_popup::ram_component(),
+            start: None,
+            start_hovered: false,
+            start_anchor: None,
+            start_hover_since: None,
+            start_hover_suppressed: false,
+            start_hover_popup: start_popup::hover_component(),
+            start_panel_open: false,
+            start_panel_popup: start_popup::panel_component(),
+            start_panel_left_down: false,
+            start_panel_right_down: false,
+            start_power_pending: None,
         }
     }
 
@@ -152,6 +178,75 @@ impl Rbar {
         }
         self.ram_popup.sync_hover(ui, hovered);
     }
+
+    fn start_hover_popup_ui(&mut self, ui: &mut Ui<'_>) {
+        self.start_hover_popup.attach(ui);
+        let rendered = if self.start_hover_popup.visible() {
+            start_popup::render_hover(ui)
+        } else {
+            start_popup::HoverRendered::default()
+        };
+        if let Some(action) = rendered.action {
+            start::run(action);
+            self.start_hover_suppressed = true;
+            self.start_hover_since = None;
+            ui.waker().wake();
+        }
+        let hovered = self.start_hover_popup.visible() && rendered.hovered;
+        self.start_hover_popup.sync_hover(ui, hovered);
+    }
+
+    fn start_panel_popup_ui(&mut self, ui: &mut Ui<'_>) {
+        self.start_panel_popup.attach(ui);
+        let snapshot = self
+            .start
+            .as_ref()
+            .map(start::Start::snapshot)
+            .unwrap_or_default();
+        let rendered = if self.start_panel_popup.visible() {
+            start_popup::render_panel(ui, &snapshot, &mut self.start_power_pending)
+        } else {
+            start_popup::PanelRendered::default()
+        };
+        if let Some(action) = rendered.action {
+            match action {
+                start_popup::PanelAction::Quick(action) => start::run(action),
+                start_popup::PanelAction::Shortcut(index) => {
+                    if let Some(shortcut) = snapshot.shortcuts.get(index) {
+                        start::launch_shortcut(&shortcut.path);
+                    }
+                }
+            }
+            self.close_start_panel();
+            self.start_hover_since = None;
+            ui.waker().wake();
+        } else if self.start_panel_popup.visible() && self.start_panel_outside_clicked() {
+            self.close_start_panel();
+            ui.waker().wake();
+        }
+    }
+
+    fn close_start_panel(&mut self) {
+        self.start_panel_open = false;
+        self.start_power_pending = None;
+    }
+
+    /// 开始面板打开时，检测鼠标是否在面板和开始按钮之外按下。
+    fn start_panel_outside_clicked(&mut self) -> bool {
+        let (left, right) = start::mouse_buttons_down();
+        let pressed =
+            (left && !self.start_panel_left_down) || (right && !self.start_panel_right_down);
+        self.start_panel_left_down = left;
+        self.start_panel_right_down = right;
+        if !pressed {
+            return false;
+        }
+        let on_panel = self.start_panel_popup.pointer_inside_content();
+        let on_start = self
+            .start_anchor
+            .is_some_and(|anchor| popup::pointer_on_anchor(self.bar_width, anchor));
+        !on_panel && !on_start
+    }
 }
 
 impl App for Rbar {
@@ -167,6 +262,10 @@ impl App for Rbar {
                 self.cpu_popup_ui(ui);
             } else if ui.window() == self.ram_popup.window() {
                 self.ram_popup_ui(ui);
+            } else if ui.window() == self.start_hover_popup.window() {
+                self.start_hover_popup_ui(ui);
+            } else if ui.window() == self.start_panel_popup.window() {
+                self.start_panel_popup_ui(ui);
             }
             return;
         }
@@ -235,12 +334,15 @@ impl App for Rbar {
             .updates
             .get_or_insert_with(|| updates::Update::start(ui.waker()))
             .snapshot();
+        self.start
+            .get_or_insert_with(|| start::Start::new(ui.waker()));
         let badges = bar::Badges {
             agents: &agent_snapshot,
             agent_flash,
             magpie: &snapshot,
             magpie_flash: flash,
             update: &update_state,
+            start_open: self.start_panel_open,
         };
         let result = bar::render(
             ui,
@@ -253,6 +355,53 @@ impl App for Rbar {
             glaze.focus(name);
         }
         let mut wake = false;
+        if let Some(anchor) = result.start_anchor {
+            self.start_anchor = Some(anchor);
+            self.start_hover_popup.set_anchor(anchor);
+            self.start_panel_popup.set_anchor(anchor);
+        }
+        if result.start_clicked {
+            if self.start_panel_open {
+                self.close_start_panel();
+            } else {
+                self.start_panel_open = true;
+                self.start_power_pending = None;
+                if let Some(start) = &self.start {
+                    start.refresh_if_stale(start::REFRESH_AFTER);
+                }
+            }
+            self.start_hover_suppressed = true;
+            self.start_hover_since = None;
+            wake = true;
+        }
+        if result.start_secondary {
+            start::send_quick_links();
+            if self.start_panel_open {
+                self.close_start_panel();
+            }
+            self.start_hover_suppressed = true;
+            self.start_hover_since = None;
+            wake = true;
+        }
+        if self.start_hovered != result.start_hovered {
+            self.start_hovered = result.start_hovered;
+            wake = true;
+        }
+        if !result.start_hovered {
+            // 指针离开开始按钮后，重新允许悬停卡片显示。
+            self.start_hover_since = None;
+            self.start_hover_suppressed = false;
+        } else if !self.start_panel_open && !self.start_hover_suppressed {
+            let since = *self.start_hover_since.get_or_insert_with(Instant::now);
+            if !self.start_hover_popup.visible() {
+                let elapsed = since.elapsed();
+                if elapsed < START_HOVER_DELAY {
+                    ui.request_repaint_after(START_HOVER_DELAY - elapsed);
+                } else {
+                    ui.waker().wake();
+                }
+            }
+        }
         if let Some(anchor) = result.clock_anchor {
             self.clock_popup.set_anchor(anchor);
         }
@@ -388,6 +537,21 @@ impl App for Rbar {
             self.magpie_hovered || self.magpie_popup.hovered() || self.magpie_popup.pointer_over();
         self.magpie_popup
             .set_visible(app, self.bar_width, keep_magpie);
+        let pointer_in_card =
+            self.start_hover_popup.hovered() || self.start_hover_popup.pointer_over();
+        let hover_interest = self.start_hovered || pointer_in_card;
+        let show_hover = !self.start_panel_open
+            && !self.start_hover_suppressed
+            && hover_interest
+            && (pointer_in_card
+                || self.start_hover_popup.visible()
+                || self
+                    .start_hover_since
+                    .is_some_and(|since| since.elapsed() >= START_HOVER_DELAY));
+        self.start_hover_popup
+            .set_visible(app, self.bar_width, show_hover);
+        self.start_panel_popup
+            .set_visible(app, self.bar_width, self.start_panel_open);
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {

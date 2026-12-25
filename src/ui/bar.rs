@@ -29,6 +29,9 @@ const FLASH: Color = Color::hex(0x193027);
 const FLASH_HOVER: Color = Color::hex(0x234436);
 const BUSY_BG: Color = Color::hex(0x141414);
 
+const START_WIDTH: f32 = 34.;
+/// 开始按钮、按钮后间距、分隔线与其后间距占用的总宽度。
+const START_RESERVED: f32 = START_WIDTH + 12.;
 const AGENT_WIDTH: f32 = 96.;
 const AGENT_GAP: f32 = 6.;
 const MAGPIE_WIDTH: f32 = 88.;
@@ -40,6 +43,10 @@ const METRICS_WIDTH: f32 = 153.;
 
 pub struct BarResult {
     pub selection: Option<String>,
+    pub start_hovered: bool,
+    pub start_anchor: Option<Anchor>,
+    pub start_clicked: bool,
+    pub start_secondary: bool,
     pub clock_hovered: bool,
     pub clock_anchor: Option<Anchor>,
     pub agent_hovered: bool,
@@ -62,6 +69,7 @@ pub struct Badges<'a> {
     pub magpie: &'a Snapshot,
     pub magpie_flash: bool,
     pub update: &'a UpdateState,
+    pub start_open: bool,
 }
 
 pub fn render(
@@ -76,6 +84,7 @@ pub fn render(
     let magpie = badges.magpie;
     let magpie_flash = badges.magpie_flash;
     let update = badges.update;
+    let start_open = badges.start_open;
     let width = ui.window_size().0;
     let show_date = width >= 640.;
     let clock_width = if show_date { 220. } else { 88. };
@@ -83,6 +92,10 @@ pub fn render(
     let side = ((width - clock_width) / 2. - 12.).max(0.);
     let mut result = BarResult {
         selection: None,
+        start_hovered: false,
+        start_anchor: None,
+        start_clicked: false,
+        start_secondary: false,
         clock_hovered: false,
         clock_anchor: None,
         agent_hovered: false,
@@ -107,8 +120,16 @@ pub fn render(
                 .items_center()
                 .overflow_hidden()
                 .children(|ui| {
+                    let (hovered, clicked, secondary, anchor) = start_button(ui, start_open);
+                    result.start_hovered = hovered;
+                    result.start_clicked = clicked;
+                    result.start_secondary = secondary;
+                    result.start_anchor = Some(anchor);
+                    ui.row().w(5.);
+                    ui.row().w(1.).h(14.).bg(LINE);
+                    ui.row().w(6.);
                     if let Some(desk) = desktop {
-                        result.selection = workspaces(ui, desk, side);
+                        result.selection = workspaces(ui, desk, (side - START_RESERVED).max(0.));
                     }
                 });
             ui.row().w(clock_width).gap(0).center().children(|ui| {
@@ -169,6 +190,42 @@ pub fn render(
         ui.row().w_fill().h(1).bg(LINE);
     });
     result
+}
+
+fn start_button(ui: &mut Ui<'_>, open: bool) -> (bool, bool, bool, Anchor) {
+    let response = ui
+        .canvas(START_WIDTH, 26.)
+        .aria_role(Role::Button)
+        .aria_label("开始菜单")
+        .keys(&[Key::Space, Key::Enter])
+        .paint(|p| {
+            let (w, h) = p.size();
+            let state = p.response();
+            let hovered = state.hovered() || state.focus_ring() > 0.;
+            if state.pressed() {
+                p.rounded(Rect::new(0., 0., w, h), 5., Color::hex(0x333333));
+            } else if hovered || open {
+                p.rounded(Rect::new(0., 0., w, h), 5., HOVER);
+            }
+            crate::ui::start_popup::windows_logo(
+                p,
+                Rect::new((w - 12.) / 2., (h - 12.) / 2., 12., 12.),
+                WHITE,
+            );
+        });
+    if response.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    let clicked = response.clicked()
+        || ui.key_pressed_on(&response, Key::Space)
+        || ui.key_pressed_on(&response, Key::Enter);
+    let rect = response.rect();
+    (
+        response.hovered(),
+        clicked,
+        response.secondary_clicked(),
+        Anchor::new(rect.x, rect.w),
+    )
 }
 
 fn magpie_badge(ui: &mut Ui<'_>, snapshot: &Snapshot, flash: bool) -> (bool, bool, Option<Anchor>) {
@@ -602,6 +659,10 @@ mod tests {
         agent_flash: bool,
         update: UpdateState,
         clicks: Vec<String>,
+        start_hovered: bool,
+        start_anchor: Option<Anchor>,
+        start_clicks: usize,
+        start_secondary: usize,
         clock_hovered: bool,
         clock_anchor: Option<Anchor>,
         agent_hovered: bool,
@@ -627,6 +688,7 @@ mod tests {
                 magpie: &self.snapshot,
                 magpie_flash: false,
                 update: &self.update,
+                start_open: false,
             };
             let result = render(
                 ui,
@@ -637,6 +699,14 @@ mod tests {
             );
             if let Some(name) = result.selection {
                 self.clicks.push(name);
+            }
+            self.start_hovered = result.start_hovered;
+            self.start_anchor = result.start_anchor;
+            if result.start_clicked {
+                self.start_clicks += 1;
+            }
+            if result.start_secondary {
+                self.start_secondary += 1;
             }
             self.clock_hovered = result.clock_hovered;
             self.clock_anchor = result.clock_anchor;
@@ -667,6 +737,10 @@ mod tests {
             agent_flash: false,
             update: UpdateState::Idle,
             clicks: Vec::new(),
+            start_hovered: false,
+            start_anchor: None,
+            start_clicks: 0,
+            start_secondary: 0,
             clock_hovered: false,
             clock_anchor: None,
             agent_hovered: false,
@@ -705,7 +779,7 @@ mod tests {
         let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
         ctx.frame(&mut target, &mut app);
-        for x in [28., 60.] {
+        for x in [74., 106.] {
             ctx.input.pointer = Some((x, HEIGHT_DIP as f32 / 2.));
             ctx.input.pressed = true;
             ctx.frame(&mut target, &mut app);
@@ -713,6 +787,42 @@ mod tests {
             ctx.frame(&mut target, &mut app);
         }
         assert_eq!(app.clicks, ["2"]);
+        assert_eq!(app.start_clicks, 0);
+    }
+
+    #[test]
+    fn start_button_sits_left_of_workspaces_and_reports_clicks() {
+        let mut app = test_bar(Desktop {
+            spaces: vec![Workspace {
+                name: "1".into(),
+                current: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut target = Offscreen::new(1200., HEIGHT_DIP as f32, 1.).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        let anchor = app.start_anchor.expect("start anchor");
+        assert_eq!((anchor.x, anchor.width), (12., START_WIDTH));
+        let center = (anchor.x + anchor.width / 2., HEIGHT_DIP as f32 / 2.);
+        ctx.input.pointer = Some(center);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.start_hovered);
+        ctx.input.pressed = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.start_clicks, 1);
+        assert!(app.clicks.is_empty());
+
+        ctx.input.secondary = true;
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.start_secondary, 1);
+        ctx.input.secondary = false;
+        ctx.input.pointer = None;
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.start_hovered);
     }
 
     #[test]

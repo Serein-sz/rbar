@@ -92,6 +92,14 @@ impl Popup {
                 .is_some_and(|hwnd| pointer_over_anchored(hwnd, self.size.0, self.anchor))
     }
 
+    /// 指针位于弹窗卡片内容区域内（扣除透明边距，不含上方过渡带）。
+    pub fn pointer_inside_content(&self) -> bool {
+        self.visible
+            && self
+                .hwnd
+                .is_some_and(|hwnd| pointer_in_window_content(hwnd, self.size.0))
+    }
+
     pub fn attach(&mut self, ui: &Ui<'_>) {
         if let Some(hwnd) = window_hwnd(ui) {
             self.hwnd = Some(hwnd);
@@ -233,6 +241,54 @@ pub fn pointer_over(hwnd: isize, window_width: f32) -> bool {
     }
 }
 
+fn pointer_in_window_content(hwnd: isize, window_width: f32) -> bool {
+    unsafe {
+        let mut point = POINT::default();
+        let mut rect = RECT::default();
+        if GetCursorPos(&mut point).is_err()
+            || GetWindowRect(HWND(hwnd as *mut _), &mut rect).is_err()
+        {
+            return false;
+        }
+        in_window_content(point, rect, window_width)
+    }
+}
+
+/// 指针位于弹窗窗口内，且不在四周的透明边距中。
+fn in_window_content(point: POINT, rect: RECT, window_width: f32) -> bool {
+    let scale = (rect.right - rect.left) as f32 / window_width;
+    if scale <= 0. {
+        return false;
+    }
+    let inset = (MARGIN * scale).round() as i32;
+    point.x >= rect.left + inset
+        && point.x < rect.right - inset
+        && point.y >= rect.top + inset
+        && point.y < rect.bottom - inset
+}
+
+/// 指针是否位于主栏顶部、锚点的水平范围内，例如开始按钮。
+pub fn pointer_on_anchor(bar_width: f32, anchor: Anchor) -> bool {
+    let physical = unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32;
+    if physical <= 0. || bar_width <= 0. {
+        return false;
+    }
+    unsafe {
+        let mut point = POINT::default();
+        if GetCursorPos(&mut point).is_err() {
+            return false;
+        }
+        in_bar_anchor(point, physical, bar_width, anchor)
+    }
+}
+
+fn in_bar_anchor(point: POINT, physical: f32, bar_width: f32, anchor: Anchor) -> bool {
+    let scale = physical / bar_width;
+    let x = point.x as f32 / scale;
+    let y = point.y as f32 / scale;
+    point.y >= 0 && y < HEIGHT_DIP as f32 && x >= anchor.x && x < anchor.x + anchor.width
+}
+
 pub fn over_region(point: POINT, rect: RECT, window_width: f32) -> bool {
     let scale = (rect.right - rect.left) as f32 / window_width;
     let bridge = (BRIDGE_DIP * scale).round() as i32;
@@ -362,6 +418,22 @@ mod tests {
     }
 
     #[test]
+    fn anchor_hit_test_scales_with_dpi() {
+        let anchor = Anchor::new(12., 34.);
+        // 100% 缩放：顶栏 32 逻辑像素即 32 物理像素。
+        assert!(in_bar_anchor(POINT { x: 12, y: 0 }, 1920., 1920., anchor));
+        assert!(in_bar_anchor(POINT { x: 45, y: 31 }, 1920., 1920., anchor));
+        assert!(!in_bar_anchor(POINT { x: 46, y: 10 }, 1920., 1920., anchor));
+        assert!(!in_bar_anchor(POINT { x: 20, y: 32 }, 1920., 1920., anchor));
+        // 200% 缩放：逻辑 12..46、高度 32 对应物理 24..92、64。
+        assert!(in_bar_anchor(POINT { x: 24, y: 63 }, 3840., 1920., anchor));
+        assert!(!in_bar_anchor(POINT { x: 92, y: 32 }, 3840., 1920., anchor));
+        assert!(!in_bar_anchor(POINT { x: 40, y: 64 }, 3840., 1920., anchor));
+        // 顶栏上方与副屏负坐标不算命中。
+        assert!(!in_bar_anchor(POINT { x: 40, y: -1 }, 1920., 1920., anchor));
+    }
+
+    #[test]
     fn bridge_scales_with_window_dpi() {
         let rect = RECT {
             left: 150,
@@ -379,5 +451,33 @@ mod tests {
         assert!(!at(297, 40));
         assert!(at(150, 48));
         assert!(!at(150, 47));
+    }
+
+    #[test]
+    fn popup_content_hit_test_excludes_transparent_margin() {
+        let rect = RECT {
+            left: 4,
+            top: 32,
+            right: 468,
+            bottom: 600,
+        };
+        let at = |x, y| in_window_content(POINT { x, y }, rect, 464.);
+        assert!(at(16, 44));
+        assert!(at(455, 587));
+        // 透明边距不算卡片内容。
+        assert!(!at(4, 32));
+        assert!(!at(15, 44));
+        assert!(!at(16, 43));
+        assert!(!at(456, 44));
+        assert!(!at(16, 588));
+        // 2x DPI 下边距同步缩放。
+        let hidpi = RECT {
+            left: 8,
+            top: 64,
+            right: 936,
+            bottom: 1200,
+        };
+        assert!(!in_window_content(POINT { x: 31, y: 100 }, hidpi, 464.));
+        assert!(in_window_content(POINT { x: 32, y: 100 }, hidpi, 464.));
     }
 }

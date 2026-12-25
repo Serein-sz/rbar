@@ -5,3 +5,4 @@ pub mod desktop;
 pub mod glaze;
 pub mod holidays;
 pub mod magpie;
+pub mod start;
